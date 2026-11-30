@@ -474,18 +474,46 @@ func (s *Server) handleWorlds(w http.ResponseWriter, r *http.Request) {
 		seen[w.ID] = i
 	}
 	for _, disk := range supervisor.ScanWorldFiles(s.cfg.StorageDir) {
-		if _, ok := seen[disk.ID]; ok {
-			// Already tracked from the console: that view is authoritative.
+		if i, ok := seen[disk.ID]; ok {
+			// Already tracked from the console: that view is authoritative, but
+			// the save file still tells us the size and last activity.
+			live[i].HasSave = true
+			live[i].Size = disk.Size
+			live[i].Updated = disk.Updated
 			continue
 		}
 		live = append(live, disk)
 	}
+	addOrbits(live)
 	s.markBotHomes(live)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"worlds":        live,
 		"bots":          s.bots.List(),
 		"botsAvailable": s.bots.Available(),
 	})
+}
+
+// addOrbits fills the planet/satellite indices for celestial worlds that the
+// panel learned from the console rather than from a file name.
+func addOrbits(worlds []supervisor.World) {
+	for i := range worlds {
+		if worlds[i].Kind != "celestial" || worlds[i].HasOrbit {
+			continue
+		}
+		parts := strings.Split(worlds[i].Coord, ":")
+		if len(parts) < 4 {
+			continue
+		}
+		if n, err := strconv.Atoi(parts[3]); err == nil {
+			worlds[i].Planet = n
+			worlds[i].HasOrbit = true
+		}
+		if len(parts) >= 5 {
+			if n, err := strconv.Atoi(parts[4]); err == nil {
+				worlds[i].Satellite = n
+			}
+		}
+	}
 }
 
 func (s *Server) markBotHomes(worlds []supervisor.World) {

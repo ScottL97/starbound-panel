@@ -41,6 +41,16 @@ type World struct {
 	// planet that ship orbits and that system. They exist because the bot is
 	// connected, so the UI hides them unless asked.
 	Home bool `json:"home,omitempty"`
+	// HasSave reports whether a save file backs this world.
+	HasSave bool `json:"hasSave,omitempty"`
+	// Size is the size of that save file in bytes.
+	Size int64 `json:"size,omitempty"`
+	// Updated is when the save file last changed, i.e. the last activity.
+	Updated *time.Time `json:"updated,omitempty"`
+	// Planet and Satellite are the celestial indices, when applicable.
+	Planet    int  `json:"planet,omitempty"`
+	Satellite int  `json:"satellite,omitempty"`
+	HasOrbit  bool `json:"hasOrbit,omitempty"`
 }
 
 var (
@@ -530,6 +540,10 @@ func ScanWorldFiles(storageDir string) []World {
 		if entry.IsDir() {
 			continue
 		}
+		fi, err := entry.Info()
+		if err != nil {
+			continue
+		}
 		name := entry.Name()
 		switch {
 		case strings.HasSuffix(name, ".world"):
@@ -547,26 +561,55 @@ func ScanWorldFiles(storageDir string) []World {
 				continue
 			}
 			coord := strings.Join(parts, ":")
-			out = append(out, World{
-				ID:      "CelestialWorld:" + coord,
-				Kind:    "celestial",
-				Coord:   coord,
-				Players: []string{},
-				Source:  "disk",
-			})
+			w := World{
+				ID:       "CelestialWorld:" + coord,
+				Kind:     "celestial",
+				Coord:    coord,
+				Players:  []string{},
+				Source:   "disk",
+				HasSave:  true,
+				HasOrbit: true,
+			}
+			setOrbit(&w, parts)
+			setFileInfo(&w, entry, fi)
+			out = append(out, w)
 		case strings.HasSuffix(name, ".system"):
 			parts := strings.Split(strings.TrimSuffix(name, ".system"), "_")
 			if len(parts) != 3 {
 				continue
 			}
-			out = append(out, World{
+			w := World{
 				ID:      "SystemWorld:" + strings.Join(parts, ":"),
 				Kind:    "system",
 				Coord:   strings.Join(parts, ":"),
 				Players: []string{},
 				Source:  "disk",
-			})
+				HasSave: true,
+			}
+			setFileInfo(&w, entry, fi)
+			out = append(out, w)
 		}
 	}
 	return out
+}
+
+// setOrbit fills the planet/satellite indices from the filename parts.
+func setOrbit(w *World, parts []string) {
+	if len(parts) >= 4 {
+		if n, err := strconv.Atoi(parts[3]); err == nil {
+			w.Planet = n
+		}
+	}
+	if len(parts) >= 5 {
+		if n, err := strconv.Atoi(parts[4]); err == nil {
+			w.Satellite = n
+		}
+	}
+}
+
+// setFileInfo records the size and modification time of a save file.
+func setFileInfo(w *World, entry os.DirEntry, fi os.FileInfo) {
+	w.Size = fi.Size()
+	mod := fi.ModTime()
+	w.Updated = &mod
 }

@@ -338,6 +338,20 @@
     return out;
   }
 
+  // worldDetail is the secondary line under a world name: orbit indices, save
+  // size and how long ago the save last changed.
+  function worldDetail(w) {
+    const bits = [];
+    if (w.kind === 'celestial' && w.hasOrbit) {
+      bits.push(t('worlds.orbit', { v: w.planet }));
+      if (w.satellite) bits.push(t('worlds.satellite', { v: w.satellite }));
+    }
+    if (w.size) bits.push(fmtSize(w.size));
+    if (w.updated) bits.push(timeAgo(w.updated));
+    if (!w.hasSave && w.kind === 'celestial') bits.push(t('worlds.notGenerated'));
+    return bits.join(' · ');
+  }
+
   function worldRow(w, running, nested) {
     const tr = document.createElement('tr');
     if (nested) tr.className = 'nested';
@@ -349,6 +363,13 @@
     name.className = 'mono' + (nested ? ' nested-name' : '');
     name.textContent = (nested ? '· ' : '') + worldLabel(w);
     name.title = w.id;
+    const detail = worldDetail(w);
+    if (detail) {
+      const sub = document.createElement('div');
+      sub.className = 'muted small';
+      sub.textContent = detail;
+      name.appendChild(sub);
+    }
 
     const st = document.createElement('td');
     const pill = document.createElement('span');
@@ -408,6 +429,15 @@
     name.className = 'mono';
     name.textContent = g.loose ? '—' : g.key;
     name.title = g.loose ? '' : 'SystemWorld:' + g.key;
+    if (g.system) {
+      const detail = worldDetail(g.system);
+      if (detail) {
+        const sub = document.createElement('div');
+        sub.className = 'muted small';
+        sub.textContent = detail;
+        name.appendChild(sub);
+      }
+    }
 
     const st = document.createElement('td');
     if (g.system) {
