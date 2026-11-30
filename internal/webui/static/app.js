@@ -331,8 +331,18 @@
 
       const inside = document.createElement('td');
       const names = (w.players || []).slice();
-      if (botForWorld) names.push(botForWorld.name + ' (bot)');
+      // Only claim the bot is inside when the world is actually loaded; a bot
+      // assigned to a ship whose owner is offline is still waiting.
+      if (botForWorld && w.loaded && names.indexOf(botForWorld.name) < 0) {
+        names.push(botForWorld.name + ' (bot)');
+      }
       inside.textContent = names.length ? names.join(', ') : '—';
+      if (botForWorld && !w.loaded) {
+        const wait = document.createElement('div');
+        wait.className = 'muted small';
+        wait.textContent = t('worlds.botWaiting');
+        inside.appendChild(wait);
+      }
 
       const act = document.createElement('td');
       if (botForWorld) {
@@ -341,15 +351,18 @@
         stop.textContent = t('worlds.stopBot');
         stop.addEventListener('click', () => stopBot(botForWorld.id));
         act.appendChild(stop);
-      } else if (w.kind === 'ship') {
-        act.innerHTML = '<span class="muted small">' + esc(t('worlds.shipHint')) + '</span>';
-      } else if (state.botsAvailable) {
-        const start = document.createElement('button');
-        start.textContent = t('worlds.startBot');
-        start.addEventListener('click', () => startBot(w.id));
-        act.appendChild(start);
+      } else if (w.kind === 'celestial' || w.kind === 'ship') {
+        if (state.botsAvailable) {
+          const start = document.createElement('button');
+          start.textContent = t('worlds.startBot');
+          start.addEventListener('click', () => startBot(w.id));
+          if (w.kind === 'ship') start.title = t('worlds.shipHint');
+          act.appendChild(start);
+        } else {
+          act.innerHTML = '<span class="muted small">' + esc(t('worlds.noRuntime')) + '</span>';
+        }
       } else {
-        act.innerHTML = '<span class="muted small">' + esc(t('worlds.noRuntime')) + '</span>';
+        act.innerHTML = '<span class="muted small">' + esc(t('worlds.notResident')) + '</span>';
       }
 
       tr.append(kind, name, st, inside, act);
