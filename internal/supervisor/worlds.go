@@ -37,6 +37,10 @@ type World struct {
 	// Source is "log" for worlds seen in the console and "disk" for worlds
 	// that only exist as a save file.
 	Source string `json:"source"`
+	// Home marks the worlds a bot drags along with it: its own ship world, the
+	// planet that ship orbits and that system. They exist because the bot is
+	// connected, so the UI hides them unless asked.
+	Home bool `json:"home,omitempty"`
 }
 
 var (
@@ -46,6 +50,8 @@ var (
 	reStoppedWorld    = regexp.MustCompile(`UniverseServer: Stopping idle world (\S+)`)
 	reWarpTo          = regexp.MustCompile(`UniverseServer: Warping player (\d+) to (\S+)`)
 	reWarpFailed      = regexp.MustCompile(`UniverseServer: Warping player (\d+) failed`)
+	reArrivingShip    = regexp.MustCompile(`UniverseServer: Arriving ship for player (\d+) at (\S+)`)
+	reRevivingShip    = regexp.MustCompile(`UniverseServer: Reviving player at ClientShipWorld:([0-9a-fA-F]+)`)
 )
 
 // worldTracker reconstructs the world list from console lines.
@@ -58,6 +64,16 @@ type worldTracker struct {
 	// connPrev remembers the world before the last warp so a refused warp can
 	// put the player back where it actually still is.
 	connPrev map[string]string
+	// connShip maps a connection id to the ship world it was warped into, and
+	// connShipCoord to the celestial coordinate that ship orbits. Together they
+	// identify the worlds a bot brings with it.
+	connShip      map[string]string
+	connShipCoord map[string]string
+	// lastSystem is the system world named by the most recent load line; the
+	// revive line that follows it belongs to that system.
+	lastSystem string
+	// shipSystem maps a ship owner uuid to its system location.
+	shipSystem map[string]string
 	// connName maps a connection id to the client name.
 	connName map[string]string
 	onChange func([]World)
@@ -65,11 +81,14 @@ type worldTracker struct {
 
 func newWorldTracker(onChange func([]World)) *worldTracker {
 	return &worldTracker{
-		worlds:    map[string]*World{},
-		connWorld: map[string]string{},
-		connPrev:  map[string]string{},
-		connName:  map[string]string{},
-		onChange:  onChange,
+		worlds:        map[string]*World{},
+		connWorld:     map[string]string{},
+		connPrev:      map[string]string{},
+		connShip:      map[string]string{},
+		connShipCoord: map[string]string{},
+		shipSystem:    map[string]string{},
+		connName:      map[string]string{},
+		onChange:      onChange,
 	}
 }
 
@@ -80,6 +99,36 @@ func (t *worldTracker) Snapshot() []World {
 	return t.snapshotLocked()
 }
 
+// ShipHome is where a player's ship currently sits.
+type ShipHome struct {
+	// Coord is the celestial coordinate ("x:y:z:planet[:satellite]") the ship
+	// orbits, when the server logged an arrival.
+	Coord string
+	// System is the system location ("x:y:z") that coordinate belongs to.
+	System string
+}
+
+// ShipHomes maps a ship owner uuid to where that ship sits, which is how the
+// panel recognises the ship/planet/system a bot carries with it.
+func (t *worldTracker) ShipHomes() map[string]ShipHome {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := map[string]ShipHome{}
+	for conn, uuid := range t.connShip {
+		home := out[uuid]
+		if coord, ok := t.connShipCoord[conn]; ok && coord != "" {
+			home.Coord = coord
+		}
+		if sys, ok := t.shipSystem[uuid]; ok && sys != "" {
+			home.System = sys
+		}
+		if home.Coord != "" || home.System != "" {
+			out[uuid] = home
+		}
+	}
+	return out
+}
+
 // Reset clears everything, e.g. when the server process restarts.
 func (t *worldTracker) Reset() {
 	t.mu.Lock()
@@ -87,6 +136,10 @@ func (t *worldTracker) Reset() {
 	t.order = nil
 	t.connWorld = map[string]string{}
 	t.connPrev = map[string]string{}
+	t.connShip = map[string]string{}
+	t.connShipCoord = map[string]string{}
+	t.shipSystem = map[string]string{}
+	t.lastSystem = ""
 	t.connName = map[string]string{}
 	t.mu.Unlock()
 }
@@ -118,6 +171,7 @@ func (t *worldTracker) feedLocked(text string) bool {
 	case reSystemWorld.MatchString(text):
 		m := reSystemWorld.FindStringSubmatch(text)
 		coord := m[1] + ":" + m[2] + ":" + m[3]
+		t.lastSystem = coord
 		changed = t.upsertLocked("SystemWorld:"+coord, "system", coord, "")
 
 	case reStoppedWorld.MatchString(text):
@@ -132,6 +186,20 @@ func (t *worldTracker) feedLocked(text string) bool {
 		// A refused warp (typically a ship whose owner is offline) must not
 		// leave the player listed inside that world: put it back where it was.
 		changed = t.revertMembershipLocked(reWarpFailed.FindStringSubmatch(text)[1])
+
+	case reRevivingShip.MatchString(text):
+		uuid := strings.ToLower(reRevivingShip.FindStringSubmatch(text)[1])
+		if t.lastSystem != "" && t.shipSystem[uuid] != t.lastSystem {
+			t.shipSystem[uuid] = t.lastSystem
+			changed = true
+		}
+
+	case reArrivingShip.MatchString(text):
+		m := reArrivingShip.FindStringSubmatch(text)
+		if t.connShipCoord[m[1]] != m[2] {
+			t.connShipCoord[m[1]] = m[2]
+			changed = true
+		}
 	}
 
 	// Client connect/disconnect lines give us names and clear stale memberships.
@@ -274,6 +342,9 @@ func (t *worldTracker) assignLocked(connId, rawID string) bool {
 		t.connWorld[connId] = id
 		changed = true
 	}
+	if owner := ownerOfWorldID(id); owner != "" {
+		t.connShip[connId] = owner
+	}
 	// Make sure the world is listed even if its load line predates the panel
 	// (or was never logged), without claiming it is loaded.
 	if _, ok := t.worlds[id]; !ok {
@@ -379,6 +450,59 @@ func ownerOfWorldID(id string) string {
 		return strings.TrimPrefix(id, "ClientShipWorld:")
 	}
 	return ""
+}
+
+// MarkBotHomes flags the worlds a bot drags with it: its own ship world, the
+// planet that ship orbits and that system. They exist only because the bot is
+// connected, so the UI hides them by default - but never when a human is in
+// one of them, otherwise a bot parked in a player's world would hide it.
+//
+// botUUIDs maps each bot's client uuid to its in-game name; homes maps a ship
+// owner uuid to where that ship sits.
+func MarkBotHomes(worlds []World, botUUIDs map[string]string, homes map[string]ShipHome) {
+	if len(botUUIDs) == 0 {
+		return
+	}
+	botNames := make(map[string]bool, len(botUUIDs))
+	homeWorlds := make(map[string]bool, len(botUUIDs)*3)
+	for uuid, name := range botUUIDs {
+		botNames[name] = true
+		homeWorlds["ClientShipWorld:"+uuid] = true
+		home, ok := homes[uuid]
+		if !ok {
+			continue
+		}
+		if home.Coord != "" {
+			homeWorlds["CelestialWorld:"+home.Coord] = true
+		}
+		sys := home.System
+		if sys == "" {
+			if parts := strings.Split(home.Coord, ":"); len(parts) >= 3 {
+				sys = strings.Join(parts[:3], ":")
+			}
+		}
+		if sys != "" {
+			homeWorlds["SystemWorld:"+sys] = true
+		}
+	}
+	for i := range worlds {
+		if !homeWorlds[worlds[i].ID] {
+			continue
+		}
+		if hasHuman(worlds[i].Players, botNames) {
+			continue
+		}
+		worlds[i].Home = true
+	}
+}
+
+func hasHuman(players []string, botNames map[string]bool) bool {
+	for _, p := range players {
+		if !botNames[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // ScanWorldFiles lists worlds that exist as save files but may not be loaded.

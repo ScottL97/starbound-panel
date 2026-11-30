@@ -264,3 +264,15 @@ button.wide { width: 100%; margin-top: 16px; }
   white-space: nowrap;
 }
 .mod-link:hover { color: var(--text); border-color: var(--muted); }
+
+/* Worlds grouped by system: the system is the header row, its planets nest. */
+.table tr.group-row td {
+  background: rgba(255, 255, 255, 0.04);
+  font-weight: 600;
+}
+.table tr.nested td {
+  background: transparent;
+}
+.table td.nested-name {
+  padding-left: 1.6rem;
+}

@@ -480,11 +480,16 @@ func (s *Server) handleWorlds(w http.ResponseWriter, r *http.Request) {
 		}
 		live = append(live, disk)
 	}
+	s.markBotHomes(live)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"worlds":        live,
 		"bots":          s.bots.List(),
 		"botsAvailable": s.bots.Available(),
 	})
+}
+
+func (s *Server) markBotHomes(worlds []supervisor.World) {
+	supervisor.MarkBotHomes(worlds, s.bots.ClientUUIDs(), s.sup.ShipHomes())
 }
 
 func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {

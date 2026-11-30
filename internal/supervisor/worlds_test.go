@@ -96,6 +96,65 @@ func TestWorldTrackerSystemWorld(t *testing.T) {
 	}
 }
 
+func TestShipHomesFromLoginSequence(t *testing.T) {
+	tr := newWorldTracker(nil)
+	uuid := "14ead5b52cc803d2148aa751af306038"
+
+	// The server loads the system that holds the ship, then revives the player
+	// in that ship: the pair identifies where the ship sits.
+	tr.Feed("[Info] UniverseServer: Loading system world (-361667470, -492592503, -180778032) from disk storage")
+	tr.Feed("[Info] UniverseServer: Reviving player at ClientShipWorld:" + uuid)
+	tr.Feed("[Info] UniverseServer: Client 'AFKBot' <1> (127.0.0.1) connected")
+	tr.Feed("[Info] UniverseServer: Warping player 1 to ClientShipWorld:" + uuid)
+
+	homes := tr.ShipHomes()
+	home, ok := homes[uuid]
+	if !ok {
+		t.Fatalf("ship home not recorded: %+v", homes)
+	}
+	if home.System != "-361667470:-492592503:-180778032" {
+		t.Fatalf("unexpected system: %q", home.System)
+	}
+}
+
+func TestMarkBotHomes(t *testing.T) {
+	botUUID := "14ead5b52cc803d2148aa751af306038"
+	coord := "-705534385:-110626048:-98246576:7:3"
+	owner := "4919cae0796724cbc00913a588b06266"
+
+	worlds := []World{
+		{ID: "ClientShipWorld:" + botUUID, Kind: "ship", Loaded: true, Players: []string{"AFKBot"}},
+		{ID: "CelestialWorld:" + coord, Kind: "celestial"},
+		{ID: "SystemWorld:-705534385:-110626048:-98246576", Kind: "system"},
+		{ID: "ClientShipWorld:" + owner, Kind: "ship", Players: []string{"AFKBot"}},
+		{ID: "CelestialWorld:1:2:3:4", Kind: "celestial", Players: []string{"Romeo"}},
+	}
+	MarkBotHomes(worlds, map[string]string{botUUID: "AFKBot"}, map[string]ShipHome{botUUID: {Coord: coord, System: "-705534385:-110626048:-98246576"}})
+
+	want := map[string]bool{
+		"ClientShipWorld:" + botUUID:                  true,
+		"CelestialWorld:" + coord:                     true,
+		"SystemWorld:-705534385:-110626048:-98246576": true,
+		"ClientShipWorld:" + owner:                    false, // a player's ship is never hidden
+		"CelestialWorld:1:2:3:4":                      false, // a human is inside
+	}
+	for _, w := range worlds {
+		if w.Home != want[w.ID] {
+			t.Fatalf("%s: home=%v want %v", w.ID, w.Home, want[w.ID])
+		}
+	}
+}
+
+func TestMarkBotHomesIgnoresWorldWithHuman(t *testing.T) {
+	botUUID := "14ead5b52cc803d2148aa751af306038"
+	coord := "1:2:3:4"
+	worlds := []World{{ID: "CelestialWorld:" + coord, Kind: "celestial", Players: []string{"AFKBot", "Romeo"}}}
+	MarkBotHomes(worlds, map[string]string{botUUID: "AFKBot"}, map[string]ShipHome{botUUID: {Coord: coord}})
+	if worlds[0].Home {
+		t.Fatalf("a world with a human inside must stay visible")
+	}
+}
+
 func TestScanWorldFiles(t *testing.T) {
 	dir := t.TempDir()
 	universe := filepath.Join(dir, "universe")

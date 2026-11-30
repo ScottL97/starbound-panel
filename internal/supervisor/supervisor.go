@@ -179,6 +179,12 @@ func (s *Supervisor) Worlds() []World {
 	return s.w.Snapshot()
 }
 
+// ShipHomes maps ship owner uuid to where that ship sits, used to recognise
+// the worlds a bot brings with it.
+func (s *Supervisor) ShipHomes() map[string]ShipHome {
+	return s.w.ShipHomes()
+}
+
 // SetAutoRestart toggles crash recovery.
 func (s *Supervisor) SetAutoRestart(v bool) {
 	s.mu.Lock()

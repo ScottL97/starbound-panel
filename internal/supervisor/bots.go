@@ -216,6 +216,36 @@ func (m *BotManager) saveAssignmentsLocked() {
 	}
 }
 
+// ClientUUIDs returns the client identity of every known bot as
+// uuid -> in-game name. The uuid file is how the bot keeps a stable ship world
+// across restarts, so it also identifies the ship world a bot owns.
+func (m *BotManager) ClientUUIDs() map[string]string {
+	m.mu.Lock()
+	type pair struct{ id, name string }
+	bots := make([]pair, 0, len(m.bots))
+	for _, b := range m.bots {
+		bots = append(bots, pair{id: b.id, name: b.name})
+	}
+	dir := m.cfg.StateDir
+	m.mu.Unlock()
+
+	out := map[string]string{}
+	if dir == "" {
+		return out
+	}
+	for _, b := range bots {
+		raw, err := os.ReadFile(filepath.Join(dir, b.id+".uuid"))
+		if err != nil {
+			continue
+		}
+		uuid := strings.ToLower(strings.TrimSpace(string(raw)))
+		if len(uuid) == 32 {
+			out[uuid] = b.name
+		}
+	}
+	return out
+}
+
 // List returns every bot, sorted by id.
 func (m *BotManager) List() []BotStatus {
 	m.mu.Lock()

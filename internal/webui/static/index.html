@@ -238,9 +238,11 @@
         <div class="row">
           <h2 data-i18n="worlds.title">Worlds</h2>
           <div class="spacer"></div>
+          <label class="check"><input type="checkbox" id="showBotWorlds"> <span data-i18n="worlds.showHome">Show bot worlds</span></label>
           <button id="btnReloadWorlds" class="ghost" data-i18n="worlds.reload">Refresh</button>
         </div>
         <p class="muted small" data-i18n="worlds.hint">The server keeps a world in memory only while a player is inside it. A resident bot keeps one loaded around the clock.</p>
+        <p class="muted small hidden" id="worldsHidden"></p>
         <table class="table">
           <thead>
             <tr>
@@ -253,6 +255,12 @@
           </thead>
           <tbody id="worldRows"></tbody>
         </table>
+        <div class="row hidden" id="worldPager">
+          <div class="spacer"></div>
+          <button id="worldsPrev" class="ghost" data-i18n="worlds.prev">Prev</button>
+          <span class="muted small" id="worldPage"></span>
+          <button id="worldsNext" class="ghost" data-i18n="worlds.next">Next</button>
+        </div>
         <p class="muted small" id="worldsEmpty" data-i18n="worlds.none">No worlds seen yet. Start the server and let someone connect.</p>
       </div>
 

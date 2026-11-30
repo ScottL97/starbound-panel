@@ -50,6 +50,8 @@
     status: null,
     players: [],
     lines: [],
+    showHome: localStorage.getItem('sb.worlds.showHome') === '1',
+    worldPage: 1,
     mods: [],
     modDetails: {},
     external: [],
@@ -305,70 +307,169 @@
     return t('worlds.kind.' + (w.kind || 'other'));
   }
 
+  const WORLD_PAGE_SIZE = 8;
+
+  // groupWorlds buckets celestial worlds under the system they belong to so a
+  // long save list stays readable; ships without a known system come last.
+  function groupWorlds(worlds) {
+    const groups = new Map();
+    const loose = [];
+    worlds.forEach((w) => {
+      let key = null;
+      if (w.kind === 'system') {
+        key = w.coord;
+      } else if (w.kind === 'celestial') {
+        const parts = (w.coord || '').split(':');
+        if (parts.length >= 3) key = parts.slice(0, 3).join(':');
+      }
+      if (!key) {
+        loose.push(w);
+        return;
+      }
+      if (!groups.has(key)) groups.set(key, { key: key, system: null, worlds: [] });
+      const g = groups.get(key);
+      if (w.kind === 'system') g.system = w;
+      else g.worlds.push(w);
+    });
+    const out = Array.from(groups.values());
+    out.sort((a, b) => a.key.localeCompare(b.key));
+    out.forEach((g) => g.worlds.sort((a, b) => a.id.localeCompare(b.id)));
+    if (loose.length) out.push({ key: '__loose', system: null, worlds: loose, loose: true });
+    return out;
+  }
+
+  function worldRow(w, running, nested) {
+    const tr = document.createElement('tr');
+    if (nested) tr.className = 'nested';
+
+    const kind = document.createElement('td');
+    kind.textContent = worldKindLabel(w);
+
+    const name = document.createElement('td');
+    name.className = 'mono' + (nested ? ' nested-name' : '');
+    name.textContent = (nested ? '· ' : '') + worldLabel(w);
+    name.title = w.id;
+
+    const st = document.createElement('td');
+    const pill = document.createElement('span');
+    pill.className = 'pill ' + (w.loaded ? 'running' : 'stopped');
+    pill.textContent = t(w.loaded ? 'worlds.loaded' : 'worlds.unloaded');
+    st.appendChild(pill);
+
+    const inside = document.createElement('td');
+    const botForWorld = running.find((b) => b.world === w.id);
+    const names = (w.players || []).slice();
+    // Only claim the bot is inside when the world is actually loaded; a bot
+    // assigned to a ship whose owner is offline is still waiting.
+    if (botForWorld && w.loaded && names.indexOf(botForWorld.name) < 0) {
+      names.push(botForWorld.name + ' (bot)');
+    }
+    inside.textContent = names.length ? names.join(', ') : '—';
+    if (botForWorld && !w.loaded) {
+      const wait = document.createElement('div');
+      wait.className = 'muted small';
+      wait.textContent = t('worlds.botWaiting');
+      inside.appendChild(wait);
+    }
+
+    const act = document.createElement('td');
+    if (botForWorld) {
+      const stop = document.createElement('button');
+      stop.className = 'ghost';
+      stop.textContent = t('worlds.stopBot');
+      stop.addEventListener('click', () => stopBot(botForWorld.id));
+      act.appendChild(stop);
+    } else if (w.kind === 'celestial' || w.kind === 'ship') {
+      if (state.botsAvailable) {
+        const start = document.createElement('button');
+        start.textContent = t('worlds.startBot');
+        start.addEventListener('click', () => startBot(w.id));
+        if (w.kind === 'ship') start.title = t('worlds.shipHint');
+        act.appendChild(start);
+      } else {
+        act.innerHTML = '<span class="muted small">' + esc(t('worlds.noRuntime')) + '</span>';
+      }
+    } else {
+      act.innerHTML = '<span class="muted small">' + esc(t('worlds.notResident')) + '</span>';
+    }
+
+    tr.append(kind, name, st, inside, act);
+    return tr;
+  }
+
+  function systemRow(g) {
+    const tr = document.createElement('tr');
+    tr.className = 'group-row';
+
+    const kind = document.createElement('td');
+    kind.textContent = g.loose ? t('worlds.otherGroup') : worldKindLabel({ kind: 'system' });
+
+    const name = document.createElement('td');
+    name.className = 'mono';
+    name.textContent = g.loose ? '—' : g.key;
+    name.title = g.loose ? '' : 'SystemWorld:' + g.key;
+
+    const st = document.createElement('td');
+    if (g.system) {
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (g.system.loaded ? 'running' : 'stopped');
+      pill.textContent = t(g.system.loaded ? 'worlds.loaded' : 'worlds.unloaded');
+      st.appendChild(pill);
+    } else {
+      st.textContent = '—';
+    }
+
+    const inside = document.createElement('td');
+    inside.textContent = t('worlds.planetCount', { v: g.worlds.length });
+
+    const act = document.createElement('td');
+    if (!g.loose) {
+      act.innerHTML = '<span class="muted small">' + esc(t('worlds.notResident')) + '</span>';
+    }
+
+    tr.append(kind, name, st, inside, act);
+    return tr;
+  }
+
   function renderWorlds() {
     const rows = $('worldRows');
     if (!rows) return;
     rows.innerHTML = '';
-    const worlds = state.worlds || [];
+
+    const all = state.worlds || [];
+    // Worlds that exist only because a bot is connected (its own ship, the
+    // planet it orbits and that system) are noise unless asked for.
+    const visible = all.filter((w) => state.showHome || !w.home);
+    const hidden = all.length - visible.length;
     const running = state.bots || [];
-    worlds.forEach((w) => {
-      const botForWorld = running.find((b) => b.world === w.id);
-      const tr = document.createElement('tr');
 
-      const kind = document.createElement('td');
-      kind.textContent = worldKindLabel(w);
+    const groups = groupWorlds(visible);
+    const pages = Math.max(1, Math.ceil(groups.length / WORLD_PAGE_SIZE));
+    if (!state.worldPage || state.worldPage > pages) state.worldPage = pages;
+    if (state.worldPage < 1) state.worldPage = 1;
+    const from = (state.worldPage - 1) * WORLD_PAGE_SIZE;
+    const slice = groups.slice(from, from + WORLD_PAGE_SIZE);
 
-      const name = document.createElement('td');
-      name.className = 'mono';
-      name.textContent = worldLabel(w);
-      name.title = w.id;
-
-      const st = document.createElement('td');
-      const pill = document.createElement('span');
-      pill.className = 'pill ' + (w.loaded ? 'running' : 'stopped');
-      pill.textContent = t(w.loaded ? 'worlds.loaded' : 'worlds.unloaded');
-      st.appendChild(pill);
-
-      const inside = document.createElement('td');
-      const names = (w.players || []).slice();
-      // Only claim the bot is inside when the world is actually loaded; a bot
-      // assigned to a ship whose owner is offline is still waiting.
-      if (botForWorld && w.loaded && names.indexOf(botForWorld.name) < 0) {
-        names.push(botForWorld.name + ' (bot)');
-      }
-      inside.textContent = names.length ? names.join(', ') : '—';
-      if (botForWorld && !w.loaded) {
-        const wait = document.createElement('div');
-        wait.className = 'muted small';
-        wait.textContent = t('worlds.botWaiting');
-        inside.appendChild(wait);
-      }
-
-      const act = document.createElement('td');
-      if (botForWorld) {
-        const stop = document.createElement('button');
-        stop.className = 'ghost';
-        stop.textContent = t('worlds.stopBot');
-        stop.addEventListener('click', () => stopBot(botForWorld.id));
-        act.appendChild(stop);
-      } else if (w.kind === 'celestial' || w.kind === 'ship') {
-        if (state.botsAvailable) {
-          const start = document.createElement('button');
-          start.textContent = t('worlds.startBot');
-          start.addEventListener('click', () => startBot(w.id));
-          if (w.kind === 'ship') start.title = t('worlds.shipHint');
-          act.appendChild(start);
-        } else {
-          act.innerHTML = '<span class="muted small">' + esc(t('worlds.noRuntime')) + '</span>';
-        }
-      } else {
-        act.innerHTML = '<span class="muted small">' + esc(t('worlds.notResident')) + '</span>';
-      }
-
-      tr.append(kind, name, st, inside, act);
-      rows.appendChild(tr);
+    slice.forEach((g) => {
+      if (!g.loose) rows.appendChild(systemRow(g));
+      g.worlds.forEach((w) => rows.appendChild(worldRow(w, running, !g.loose)));
     });
-    $('worldsEmpty').classList.toggle('hidden', worlds.length > 0);
+
+    $('worldsEmpty').classList.toggle('hidden', visible.length > 0);
+
+    const pager = $('worldPager');
+    if (pager) {
+      pager.classList.toggle('hidden', groups.length <= WORLD_PAGE_SIZE);
+      $('worldPage').textContent = t('worlds.page', { a: state.worldPage, b: pages });
+      $('worldsPrev').disabled = state.worldPage <= 1;
+      $('worldsNext').disabled = state.worldPage >= pages;
+    }
+
+    const hiddenHint = $('worldsHidden');
+    if (hiddenHint) {
+      hiddenHint.textContent = hidden > 0 ? t('worlds.hiddenHint', { v: hidden }) : '';
+      hiddenHint.classList.toggle('hidden', hidden === 0);
+    }
   }
 
   function renderBots() {
@@ -1263,4 +1364,17 @@
   document.querySelector('.nav[data-tab="worlds"]').addEventListener('click', loadWorlds);
   const reloadWorlds = $('btnReloadWorlds');
   if (reloadWorlds) reloadWorlds.addEventListener('click', loadWorlds);
+  const worldsPrev = document.getElementById('worldsPrev');
+  if (worldsPrev) worldsPrev.addEventListener('click', () => { state.worldPage -= 1; renderWorlds(); });
+  const worldsNext = document.getElementById('worldsNext');
+  if (worldsNext) worldsNext.addEventListener('click', () => { state.worldPage += 1; renderWorlds(); });
+  const showBotWorlds = document.getElementById('showBotWorlds');
+  if (showBotWorlds) {
+    showBotWorlds.checked = state.showHome;
+    showBotWorlds.addEventListener('change', () => {
+      state.showHome = showBotWorlds.checked;
+      localStorage.setItem('sb.worlds.showHome', state.showHome ? '1' : '0');
+      renderWorlds();
+    });
+  }
 })();
