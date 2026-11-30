@@ -36,6 +36,7 @@ RUN dpkg --add-architecture i386 \
         gzip \
         lzip \
         tzdata \
+        python3-minimal \
         lib32gcc-s1 \
         lib32stdc++6 \
         libstdc++6 \
@@ -59,10 +60,17 @@ RUN userdel -r ubuntu 2>/dev/null || true; \
 
 COPY --from=build /out/starbound-panel /usr/local/bin/starbound-panel
 
+# The headless AFK bot the panel supervises to keep worlds loaded. Python is
+# only used for this; the panel itself is a static Go binary.
+COPY afkbot /opt/afkbot
+RUN chmod -R 0555 /opt/afkbot
+
 ENV SB_DATA_DIR=/data \
     SB_BACKUP_DIR=/backup \
     SB_STEAMCMD=/data/steamcmd/steamcmd.sh \
     SB_STEAMCMD_SEED=/opt/steamcmd \
+    SB_BOT_PYTHON=python3 \
+    SB_BOT_SCRIPT=/opt/afkbot/sbbot.py \
     SB_LISTEN=:8080
 
 USER 1000:1000

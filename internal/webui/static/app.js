@@ -55,6 +55,9 @@
     external: [],
     workshop: { items: [], total: 0, page: 1, query: '' },
     backups: [],
+    worlds: [],
+    bots: [],
+    botsAvailable: false,
     settings: null,
     steam: null,
     engine: null,
@@ -289,6 +292,161 @@
       rows.appendChild(tr);
     });
     $('playersEmpty').classList.toggle('hidden', (players || []).length > 0);
+  }
+
+  // ---------------------------------------------------------------- worlds
+
+  function worldLabel(w) {
+    if (w.kind === 'ship') return t('worlds.shipOf', { v: w.owner || '?' });
+    return w.coord || w.id;
+  }
+
+  function worldKindLabel(w) {
+    return t('worlds.kind.' + (w.kind || 'other'));
+  }
+
+  function renderWorlds() {
+    const rows = $('worldRows');
+    if (!rows) return;
+    rows.innerHTML = '';
+    const worlds = state.worlds || [];
+    const running = state.bots || [];
+    worlds.forEach((w) => {
+      const botForWorld = running.find((b) => b.world === w.id);
+      const tr = document.createElement('tr');
+
+      const kind = document.createElement('td');
+      kind.textContent = worldKindLabel(w);
+
+      const name = document.createElement('td');
+      name.className = 'mono';
+      name.textContent = worldLabel(w);
+      name.title = w.id;
+
+      const st = document.createElement('td');
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (w.loaded ? 'running' : 'stopped');
+      pill.textContent = t(w.loaded ? 'worlds.loaded' : 'worlds.unloaded');
+      st.appendChild(pill);
+
+      const inside = document.createElement('td');
+      const names = (w.players || []).slice();
+      if (botForWorld) names.push(botForWorld.name + ' (bot)');
+      inside.textContent = names.length ? names.join(', ') : '—';
+
+      const act = document.createElement('td');
+      if (botForWorld) {
+        const stop = document.createElement('button');
+        stop.className = 'ghost';
+        stop.textContent = t('worlds.stopBot');
+        stop.addEventListener('click', () => stopBot(botForWorld.id));
+        act.appendChild(stop);
+      } else if (w.kind === 'ship') {
+        act.innerHTML = '<span class="muted small">' + esc(t('worlds.shipHint')) + '</span>';
+      } else if (state.botsAvailable) {
+        const start = document.createElement('button');
+        start.textContent = t('worlds.startBot');
+        start.addEventListener('click', () => startBot(w.id));
+        act.appendChild(start);
+      } else {
+        act.innerHTML = '<span class="muted small">' + esc(t('worlds.noRuntime')) + '</span>';
+      }
+
+      tr.append(kind, name, st, inside, act);
+      rows.appendChild(tr);
+    });
+    $('worldsEmpty').classList.toggle('hidden', worlds.length > 0);
+  }
+
+  function renderBots() {
+    const rows = $('botRows');
+    if (!rows) return;
+    rows.innerHTML = '';
+    const bots = state.bots || [];
+    bots.forEach((b) => {
+      const tr = document.createElement('tr');
+
+      const name = document.createElement('td');
+      name.textContent = b.name;
+
+      const world = document.createElement('td');
+      world.className = 'mono';
+      world.textContent = b.world;
+      world.title = b.world;
+
+      const st = document.createElement('td');
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + (b.running ? 'running' : (b.phase === 'failed' ? 'crashed' : 'stopped'));
+      pill.textContent = t('worlds.botPhase.' + (b.phase || 'stopped'));
+      st.appendChild(pill);
+      if (b.error) {
+        const err = document.createElement('div');
+        err.className = 'muted small';
+        err.textContent = b.error;
+        st.appendChild(err);
+      }
+
+      const up = document.createElement('td');
+      up.textContent = b.running ? fmtDuration(b.uptimeSec) : '—';
+
+      const act = document.createElement('td');
+      const stop = document.createElement('button');
+      stop.className = 'ghost';
+      stop.textContent = t('worlds.stopBot');
+      stop.addEventListener('click', () => stopBot(b.id));
+      act.appendChild(stop);
+
+      tr.append(name, world, st, up, act);
+      rows.appendChild(tr);
+    });
+    $('botsEmpty').classList.toggle('hidden', bots.length > 0);
+
+    const hint = $('botsHint');
+    if (hint) {
+      hint.textContent = state.botsAvailable
+        ? t('worlds.botsHint')
+        : t('worlds.noRuntimeHint');
+    }
+  }
+
+  async function loadWorlds() {
+    try {
+      const data = await api('/api/worlds');
+      state.worlds = data.worlds || [];
+      state.bots = data.bots || [];
+      state.botsAvailable = !!data.botsAvailable;
+      renderWorlds();
+      renderBots();
+    } catch (err) {
+      toast(err.message || t('worlds.loadFailed'), true);
+    }
+  }
+
+  async function startBot(world) {
+    try {
+      const data = await api('/api/bots', {
+        method: 'POST',
+        body: { world }
+      });
+      state.bots = data.bots || [];
+      renderWorlds();
+      renderBots();
+      await loadWorlds();
+      toast(t('worlds.botStarted'));
+    } catch (err) {
+      toast(err.message || t('worlds.startFailed'), true);
+    }
+  }
+
+  async function stopBot(id) {
+    try {
+      const data = await api('/api/bots/' + encodeURIComponent(id), { method: 'DELETE' });
+      state.bots = data.bots || [];
+      renderWorlds();
+      renderBots();
+    } catch (err) {
+      toast(err.message || t('worlds.stopFailed'), true);
+    }
   }
 
   // ---------------------------------------------------------------- log
@@ -681,6 +839,7 @@
       tab.classList.toggle('active', tab.id === 'tab-' + name);
     });
     if (name === 'console') scrollLogs();
+    if (name === 'worlds') loadWorlds();
   }
 
   // ---------------------------------------------------------------- sse
@@ -702,6 +861,15 @@
       state.players = JSON.parse(ev.data) || [];
       $('playerPill').textContent = state.players.length;
       renderPlayers(state.players);
+    });
+    es.addEventListener('worlds', (ev) => {
+      state.worlds = JSON.parse(ev.data) || [];
+      renderWorlds();
+    });
+    es.addEventListener('bots', (ev) => {
+      state.bots = JSON.parse(ev.data) || [];
+      renderBots();
+      renderWorlds();
     });
     es.addEventListener('ping', (ev) => applyStatus(JSON.parse(ev.data)));
   }
@@ -1079,4 +1247,7 @@
   document.querySelector('.nav[data-tab="settings"]').addEventListener('click', loadConfig);
   document.querySelector('.nav[data-tab="settings"]').addEventListener('click', loadEngine);
   document.querySelector('.nav[data-tab="backups"]').addEventListener('click', loadBackups);
+  document.querySelector('.nav[data-tab="worlds"]').addEventListener('click', loadWorlds);
+  const reloadWorlds = $('btnReloadWorlds');
+  if (reloadWorlds) reloadWorlds.addEventListener('click', loadWorlds);
 })();

@@ -45,6 +45,7 @@ type Server struct {
 	hub  *event.Hub
 
 	sup      *supervisor.Supervisor
+	bots     *supervisor.BotManager
 	steam    *steamcmd.Runner
 	mods     *mods.Manager
 	backups  *backup.Manager
@@ -99,7 +100,24 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	}, s.bus, supervisor.Hooks{
 		OnStatus:  func(supervisor.Status) { s.hub.Publish("status", s.statusPayload()) },
 		OnPlayers: func(players []supervisor.Player) { s.hub.Publish("players", players) },
+		OnWorlds:  func(worlds []supervisor.World) { s.hub.Publish("worlds", worlds) },
 	}, logger)
+
+	s.bots = supervisor.NewBotManager(supervisor.BotConfig{
+		Python:      cfg.BotPython,
+		Script:      cfg.BotScript,
+		Dir:         cfg.BotDir,
+		StateDir:    cfg.BotStateDir,
+		StateFile:   filepath.Join(cfg.BotStateDir, "bots.json"),
+		Host:        "127.0.0.1",
+		Port:        cfg.GamePort,
+		Account:     cfg.BotAccount,
+		Password:    cfg.BotPassword,
+		Species:     cfg.BotSpecies,
+		SpawnX:      cfg.BotSpawnX,
+		StopTimeout: 10 * time.Second,
+	}, s.bus, logger)
+	go s.bots.Restore()
 
 	s.steam = steamcmd.New(cfg.SteamCmd, cfg.SteamCmdDir, cfg.SteamCmdSeed, cfg.AppID, s.bus)
 	s.mods = mods.New(st, cfg.ModsDir, cfg.ModsDisabledDir, s.steam, s.bus)
@@ -163,6 +181,10 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", s.authed(s.handleStatus))
 	mux.HandleFunc("GET /api/players", s.authed(s.handlePlayers))
+	mux.HandleFunc("GET /api/worlds", s.authed(s.handleWorlds))
+	mux.HandleFunc("GET /api/bots", s.authed(s.handleListBots))
+	mux.HandleFunc("POST /api/bots", s.authed(s.handleStartBot))
+	mux.HandleFunc("DELETE /api/bots/{id}", s.authed(s.handleStopBot))
 	mux.HandleFunc("GET /api/logs", s.authed(s.handleLogs))
 	mux.HandleFunc("GET /api/stream", s.authed(s.handleStream))
 
@@ -220,11 +242,14 @@ func (s *Server) Handler() http.Handler {
 	return securityHeaders(mux)
 }
 
-// Shutdown stops the game server gracefully.
+// Shutdown stops the bots and the game server gracefully.
 func (s *Server) Shutdown(ctx context.Context) {
 	if s.cancel != nil {
 		s.cancel()
 	}
+	// Bots first: they are game clients, so stopping them before the server
+	// keeps the server's own shutdown clean.
+	s.bots.StopAll()
 	done := make(chan struct{})
 	go func() {
 		if err := s.sup.Stop(); err != nil && !errors.Is(err, supervisor.ErrNotRunning) {
@@ -437,6 +462,73 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePlayers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"players": s.sup.Players()})
+}
+
+// handleWorlds merges worlds reconstructed from the console with the ones that
+// only exist as save files, so the UI can answer both "what is loaded" and
+// "what exists".
+func (s *Server) handleWorlds(w http.ResponseWriter, r *http.Request) {
+	live := s.sup.Worlds()
+	seen := make(map[string]int, len(live))
+	for i, w := range live {
+		seen[w.ID] = i
+	}
+	for _, disk := range supervisor.ScanWorldFiles(s.cfg.StorageDir) {
+		if _, ok := seen[disk.ID]; ok {
+			// Already tracked from the console: that view is authoritative.
+			continue
+		}
+		live = append(live, disk)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"worlds":        live,
+		"bots":          s.bots.List(),
+		"botsAvailable": s.bots.Available(),
+	})
+}
+
+func (s *Server) handleListBots(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bots":      s.bots.List(),
+		"available": s.bots.Available(),
+	})
+}
+
+type startBotRequest struct {
+	World string `json:"world"`
+	Name  string `json:"name"`
+}
+
+func (s *Server) handleStartBot(w http.ResponseWriter, r *http.Request) {
+	var req startBotRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	st, err := s.bots.Start(req.World, req.Name)
+	switch {
+	case errors.Is(err, supervisor.ErrBotsUnavailable):
+		writeError(w, http.StatusConflict, err)
+		return
+	case errors.Is(err, supervisor.ErrBotExists):
+		writeError(w, http.StatusConflict, err)
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	s.hub.Publish("bots", s.bots.List())
+	writeJSON(w, http.StatusOK, map[string]any{"bot": st, "bots": s.bots.List()})
+}
+
+func (s *Server) handleStopBot(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.bots.Stop(id); err != nil {
+		writeError(w, http.StatusNotFound, err)
+		return
+	}
+	s.hub.Publish("bots", s.bots.List())
+	writeJSON(w, http.StatusOK, map[string]any{"bots": s.bots.List()})
 }
 
 func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {

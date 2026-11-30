@@ -1,0 +1,437 @@
+package supervisor
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// World is one world the dedicated server knows about.
+//
+// Starbound has no query interface, so everything here is reconstructed from
+// the console: the server logs when it creates, loads and stops a world, and
+// when it warps a player somewhere. Worlds that exist on disk but are not
+// loaded are listed too, which is what makes "which worlds exist" answerable.
+type World struct {
+	// ID is the engine's world id, e.g. "CelestialWorld:1:2:3:4" or
+	// "ClientShipWorld:<uuid>".
+	ID string `json:"id"`
+	// Kind is "celestial", "ship" or "system".
+	Kind string `json:"kind"`
+	// Coord is the celestial coordinate ("x:y:z:planet[:satellite]") or the
+	// system location ("x:y:z").
+	Coord string `json:"coord,omitempty"`
+	// Owner is the player uuid that owns a ship world.
+	Owner string `json:"owner,omitempty"`
+	// Loaded reports whether the server currently has this world in memory.
+	Loaded bool `json:"loaded"`
+	// Players are the names of the clients currently inside this world.
+	Players []string `json:"players"`
+	// Since is when the panel first saw this world.
+	Since time.Time `json:"since"`
+	// Source is "log" for worlds seen in the console and "disk" for worlds
+	// that only exist as a save file.
+	Source string `json:"source"`
+}
+
+var (
+	reCreateCelestial = regexp.MustCompile(`UniverseServer: (?:Creating|Loading) celestial world (\S+)`)
+	reShipWorld       = regexp.MustCompile(`UniverseServer: (?:Creating new|Loading) client ship world ClientShipWorld:([0-9a-fA-F]+)`)
+	reSystemWorld     = regexp.MustCompile(`UniverseServer: (?:Creating new|Loading) system world (?:at location )?\(([-\d]+),\s*([-\d]+),\s*([-\d]+)\)`)
+	reStoppedWorld    = regexp.MustCompile(`UniverseServer: Stopping idle world (\S+)`)
+	reWarpTo          = regexp.MustCompile(`UniverseServer: Warping player (\d+) to (\S+)`)
+	reWarpFailed      = regexp.MustCompile(`UniverseServer: Warping player (\d+) failed`)
+)
+
+// worldTracker reconstructs the world list from console lines.
+type worldTracker struct {
+	mu     sync.Mutex
+	worlds map[string]*World
+	order  []string
+	// connWorld maps a connection id to the world id it was last warped to.
+	connWorld map[string]string
+	// connPrev remembers the world before the last warp so a refused warp can
+	// put the player back where it actually still is.
+	connPrev map[string]string
+	// connName maps a connection id to the client name.
+	connName map[string]string
+	onChange func([]World)
+}
+
+func newWorldTracker(onChange func([]World)) *worldTracker {
+	return &worldTracker{
+		worlds:    map[string]*World{},
+		connWorld: map[string]string{},
+		connPrev:  map[string]string{},
+		connName:  map[string]string{},
+		onChange:  onChange,
+	}
+}
+
+// Snapshot returns the worlds in first-seen order.
+func (t *worldTracker) Snapshot() []World {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.snapshotLocked()
+}
+
+// Reset clears everything, e.g. when the server process restarts.
+func (t *worldTracker) Reset() {
+	t.mu.Lock()
+	t.worlds = map[string]*World{}
+	t.order = nil
+	t.connWorld = map[string]string{}
+	t.connPrev = map[string]string{}
+	t.connName = map[string]string{}
+	t.mu.Unlock()
+}
+
+// Feed inspects one console line.
+func (t *worldTracker) Feed(text string) {
+	t.mu.Lock()
+	changed := t.feedLocked(text)
+	snap := t.snapshotLocked()
+	t.mu.Unlock()
+
+	if changed && t.onChange != nil {
+		t.onChange(snap)
+	}
+}
+
+func (t *worldTracker) feedLocked(text string) bool {
+	changed := false
+
+	switch {
+	case reCreateCelestial.MatchString(text):
+		coord := reCreateCelestial.FindStringSubmatch(text)[1]
+		changed = t.upsertLocked("CelestialWorld:"+coord, "celestial", coord, "")
+
+	case reShipWorld.MatchString(text):
+		uuid := strings.ToLower(reShipWorld.FindStringSubmatch(text)[1])
+		changed = t.upsertLocked("ClientShipWorld:"+uuid, "ship", "", uuid)
+
+	case reSystemWorld.MatchString(text):
+		m := reSystemWorld.FindStringSubmatch(text)
+		coord := m[1] + ":" + m[2] + ":" + m[3]
+		changed = t.upsertLocked("SystemWorld:"+coord, "system", coord, "")
+
+	case reStoppedWorld.MatchString(text):
+		id := reStoppedWorld.FindStringSubmatch(text)[1]
+		changed = t.setLoadedLocked(id, false)
+
+	case reWarpTo.MatchString(text):
+		m := reWarpTo.FindStringSubmatch(text)
+		changed = t.assignLocked(m[1], m[2])
+
+	case reWarpFailed.MatchString(text):
+		// A refused warp (typically a ship whose owner is offline) must not
+		// leave the player listed inside that world: put it back where it was.
+		changed = t.revertMembershipLocked(reWarpFailed.FindStringSubmatch(text)[1])
+	}
+
+	// Client connect/disconnect lines give us names and clear stale memberships.
+	switch {
+	case reConnected.MatchString(text):
+		name, id, _ := splitClient(reConnected.FindStringSubmatch(text)[1])
+		if id != "" {
+			if name != "" {
+				t.connName[id] = name
+			}
+			if _, ok := t.connWorld[id]; !ok {
+				changed = true
+			}
+		}
+	case reDisconnected.MatchString(text):
+		name, id, _ := splitClient(reDisconnected.FindStringSubmatch(text)[1])
+		changed = t.forgetConnLocked(id, name) || changed
+	case reLost.MatchString(text):
+		name, id, _ := splitClient(reLost.FindStringSubmatch(text)[1])
+		changed = t.forgetConnLocked(id, name) || changed
+	case reKick.MatchString(text):
+		name, id, _ := splitClient(reKick.FindStringSubmatch(text)[1])
+		changed = t.forgetConnLocked(id, name) || changed
+	}
+
+	return changed
+}
+
+func (t *worldTracker) upsertLocked(id, kind, coord, owner string) bool {
+	if w, ok := t.worlds[id]; ok {
+		changed := false
+		if !w.Loaded {
+			w.Loaded = true
+			changed = true
+		}
+		if w.Source != "log" {
+			w.Source = "log"
+			changed = true
+		}
+		return changed
+	}
+	w := &World{
+		ID:      id,
+		Kind:    kind,
+		Coord:   coord,
+		Owner:   owner,
+		Loaded:  true,
+		Players: []string{},
+		Since:   time.Now(),
+		Source:  "log",
+	}
+	t.worlds[id] = w
+	t.order = append(t.order, id)
+	return true
+}
+
+func (t *worldTracker) setLoadedLocked(id string, loaded bool) bool {
+	w, ok := t.worlds[id]
+	if !ok {
+		// A world we never saw created/loaded: still record it so the UI shows
+		// it consistently.
+		w = &World{ID: id, Kind: kindOfWorldID(id), Coord: coordOfWorldID(id), Loaded: loaded, Players: []string{}, Since: time.Now(), Source: "log"}
+		t.worlds[id] = w
+		t.order = append(t.order, id)
+		if !loaded {
+			for conn, wid := range t.connWorld {
+				if wid == id {
+					delete(t.connWorld, conn)
+					delete(t.connPrev, conn)
+				}
+			}
+		}
+		return true
+	}
+	changed := false
+	if w.Loaded != loaded {
+		w.Loaded = loaded
+		changed = true
+	}
+	if !loaded {
+		for conn, wid := range t.connWorld {
+			if wid == id {
+				delete(t.connWorld, conn)
+				delete(t.connPrev, conn)
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+// clearMembershipLocked removes only the world assignment, keeping the name so
+// later lines (chat, disconnect) still resolve.
+func (t *worldTracker) clearMembershipLocked(connId string) bool {
+	delete(t.connPrev, connId)
+	if _, ok := t.connWorld[connId]; ok {
+		delete(t.connWorld, connId)
+		return true
+	}
+	return false
+}
+
+// revertMembershipLocked undoes the last warp assignment after the server
+// refused it, so the player stays listed in the world it never left.
+func (t *worldTracker) revertMembershipLocked(connId string) bool {
+	if prev, ok := t.connPrev[connId]; ok {
+		delete(t.connPrev, connId)
+		if prev != "" && t.connWorld[connId] != prev {
+			t.connWorld[connId] = prev
+			return true
+		}
+		if prev == "" {
+			delete(t.connWorld, connId)
+			return true
+		}
+		return false
+	}
+	return t.clearMembershipLocked(connId)
+}
+
+// assignLocked records that connection connId was warped to rawID (which may
+// carry a "=x.y" spawn suffix). It does not mark the world loaded: only the
+// create/load lines prove that, and a refused warp logs a "Warping player ...
+// to ..." line too.
+func (t *worldTracker) assignLocked(connId, rawID string) bool {
+	id := rawID
+	if i := strings.IndexByte(id, '='); i >= 0 {
+		id = id[:i]
+	}
+	if id == "" {
+		return false
+	}
+	changed := false
+	if prev, ok := t.connWorld[connId]; !ok || prev != id {
+		if ok {
+			t.connPrev[connId] = prev
+		} else {
+			t.connPrev[connId] = ""
+		}
+		t.connWorld[connId] = id
+		changed = true
+	}
+	// Make sure the world is listed even if its load line predates the panel
+	// (or was never logged), without claiming it is loaded.
+	if _, ok := t.worlds[id]; !ok {
+		t.worlds[id] = &World{
+			ID:      id,
+			Kind:    kindOfWorldID(id),
+			Coord:   coordOfWorldID(id),
+			Owner:   ownerOfWorldID(id),
+			Players: []string{},
+			Since:   time.Now(),
+			Source:  "log",
+		}
+		t.order = append(t.order, id)
+		changed = true
+	}
+	return changed
+}
+
+func (t *worldTracker) forgetConnLocked(id, name string) bool {
+	changed := false
+	if id != "" {
+		if _, ok := t.connWorld[id]; ok {
+			delete(t.connWorld, id)
+			delete(t.connPrev, id)
+			changed = true
+		}
+		if n, ok := t.connName[id]; ok {
+			delete(t.connName, id)
+			if name == "" {
+				name = n
+			}
+		}
+	}
+	// Best effort when the log only gave us a name.
+	if id == "" && name != "" {
+		for conn, n := range t.connName {
+			if n == name {
+				delete(t.connName, conn)
+				if _, ok := t.connWorld[conn]; ok {
+					delete(t.connWorld, conn)
+					delete(t.connPrev, conn)
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func (t *worldTracker) snapshotLocked() []World {
+	members := map[string][]string{}
+	for conn, wid := range t.connWorld {
+		name := t.connName[conn]
+		if name == "" {
+			name = conn
+		}
+		members[wid] = append(members[wid], name)
+	}
+
+	out := make([]World, 0, len(t.order))
+	for _, id := range t.order {
+		w, ok := t.worlds[id]
+		if !ok {
+			continue
+		}
+		cp := *w
+		names := members[id]
+		sort.Strings(names)
+		if names == nil {
+			names = []string{}
+		}
+		cp.Players = names
+		out = append(out, cp)
+	}
+	return out
+}
+
+func kindOfWorldID(id string) string {
+	switch {
+	case strings.HasPrefix(id, "CelestialWorld:"):
+		return "celestial"
+	case strings.HasPrefix(id, "ClientShipWorld:"):
+		return "ship"
+	case strings.HasPrefix(id, "SystemWorld:"):
+		return "system"
+	case strings.HasPrefix(id, "InstanceWorld:"):
+		return "instance"
+	}
+	return "other"
+}
+
+func coordOfWorldID(id string) string {
+	for _, prefix := range []string{"CelestialWorld:", "SystemWorld:"} {
+		if strings.HasPrefix(id, prefix) {
+			return strings.TrimPrefix(id, prefix)
+		}
+	}
+	return ""
+}
+
+func ownerOfWorldID(id string) string {
+	if strings.HasPrefix(id, "ClientShipWorld:") {
+		return strings.TrimPrefix(id, "ClientShipWorld:")
+	}
+	return ""
+}
+
+// ScanWorldFiles lists worlds that exist as save files but may not be loaded.
+// Celestial worlds are "<x>_<y>_<z>_<planet>[_<satellite>].world" and systems
+// are "<x>_<y>_<z>.system" (see CelestialCoordinate::filename).
+func ScanWorldFiles(storageDir string) []World {
+	dir := filepath.Join(storageDir, "universe")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	out := make([]World, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		switch {
+		case strings.HasSuffix(name, ".world"):
+			parts := strings.Split(strings.TrimSuffix(name, ".world"), "_")
+			if len(parts) < 4 {
+				continue
+			}
+			for _, p := range parts {
+				if _, err := strconv.ParseInt(p, 10, 64); err != nil {
+					parts = nil
+					break
+				}
+			}
+			if parts == nil {
+				continue
+			}
+			coord := strings.Join(parts, ":")
+			out = append(out, World{
+				ID:      "CelestialWorld:" + coord,
+				Kind:    "celestial",
+				Coord:   coord,
+				Players: []string{},
+				Source:  "disk",
+			})
+		case strings.HasSuffix(name, ".system"):
+			parts := strings.Split(strings.TrimSuffix(name, ".system"), "_")
+			if len(parts) != 3 {
+				continue
+			}
+			out = append(out, World{
+				ID:      "SystemWorld:" + strings.Join(parts, ":"),
+				Kind:    "system",
+				Coord:   strings.Join(parts, ":"),
+				Players: []string{},
+				Source:  "disk",
+			})
+		}
+	}
+	return out
+}

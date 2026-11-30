@@ -68,6 +68,7 @@ type Status struct {
 type Hooks struct {
 	OnStatus  func(Status)
 	OnPlayers func([]Player)
+	OnWorlds  func([]World)
 }
 
 // Supervisor controls one dedicated server process.
@@ -90,8 +91,10 @@ type Supervisor struct {
 
 	statusCh  chan Status
 	playersCh chan []Player
+	worldsCh  chan []World
 
 	p *parser
+	w *worldTracker
 }
 
 // New creates a supervisor. No process is started until Start is called.
@@ -109,8 +112,10 @@ func New(cfg Config, bus *logbuf.Bus, hooks Hooks, logger *slog.Logger) *Supervi
 		restartDelay: 5 * time.Second,
 		statusCh:     make(chan Status, 1),
 		playersCh:    make(chan []Player, 1),
+		worldsCh:     make(chan []World, 1),
 	}
 	s.p = newParser(func(ps []Player) { s.emitPlayers(ps) })
+	s.w = newWorldTracker(func(ws []World) { s.emitWorlds(ws) })
 	s.status = Status{
 		Installed:   s.Installed(),
 		Phase:       "stopped",
@@ -130,6 +135,10 @@ func (s *Supervisor) dispatch() {
 		case ps := <-s.playersCh:
 			if s.hooks.OnPlayers != nil {
 				s.hooks.OnPlayers(ps)
+			}
+		case ws := <-s.worldsCh:
+			if s.hooks.OnWorlds != nil {
+				s.hooks.OnWorlds(ws)
 			}
 		}
 	}
@@ -162,6 +171,12 @@ func (s *Supervisor) statusLocked() Status {
 // Players returns the currently connected players.
 func (s *Supervisor) Players() []Player {
 	return s.p.Snapshot()
+}
+
+// Worlds returns the worlds seen in the console so far. Worlds that only exist
+// as save files are not included: merge in ScanWorldFiles for those.
+func (s *Supervisor) Worlds() []World {
+	return s.w.Snapshot()
 }
 
 // SetAutoRestart toggles crash recovery.
@@ -261,6 +276,7 @@ func (s *Supervisor) pump(pr *io.PipeReader, pw *io.PipeWriter) {
 		text := sc.Text()
 		s.bus.Append(logbuf.Line{Source: "server", Text: text})
 		s.p.Feed(text)
+		s.w.Feed(text)
 	}
 	_ = pw // closed by wait()
 }
@@ -313,6 +329,8 @@ func (s *Supervisor) wait(cmd *exec.Cmd, done chan struct{}) {
 	// disconnects are gone with the process.
 	s.p.Reset()
 	s.emitPlayers([]Player{})
+	s.w.Reset()
+	s.emitWorlds([]World{})
 
 	close(done)
 
@@ -503,6 +521,21 @@ func (s *Supervisor) emitPlayers(ps []Player) {
 		}
 		select {
 		case s.playersCh <- ps:
+		default:
+		}
+	}
+}
+
+func (s *Supervisor) emitWorlds(ws []World) {
+	select {
+	case s.worldsCh <- ws:
+	default:
+		select {
+		case <-s.worldsCh:
+		default:
+		}
+		select {
+		case s.worldsCh <- ws:
 		default:
 		}
 	}

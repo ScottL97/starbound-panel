@@ -40,6 +40,7 @@
       <button class="nav" data-tab="console"><span>▤</span><span data-i18n="nav.console">Console</span></button>
       <button class="nav" data-tab="mods"><span>❖</span><span data-i18n="nav.mods">Mods</span></button>
       <button class="nav" data-tab="backups"><span>⛁</span><span data-i18n="nav.backups">Backups</span></button>
+      <button class="nav" data-tab="worlds"><span>◍</span><span data-i18n="nav.worlds">Worlds</span></button>
       <button class="nav" data-tab="settings"><span>⚙</span><span data-i18n="nav.settings">Settings</span></button>
     </nav>
     <div class="sidebar-footer">
@@ -228,6 +229,49 @@
           <tbody id="backupRows"></tbody>
         </table>
         <p class="muted small" id="backupsEmpty" data-i18n="backups.empty">No backups yet.</p>
+      </div>
+    </section>
+
+    <!-- Worlds -->
+    <section id="tab-worlds" class="tab">
+      <div class="card">
+        <div class="row">
+          <h2 data-i18n="worlds.title">Worlds</h2>
+          <div class="spacer"></div>
+          <button id="btnReloadWorlds" class="ghost" data-i18n="worlds.reload">Refresh</button>
+        </div>
+        <p class="muted small" data-i18n="worlds.hint">The server keeps a world in memory only while a player is inside it. A resident bot keeps one loaded around the clock.</p>
+        <table class="table">
+          <thead>
+            <tr>
+              <th data-i18n="worlds.kind">Type</th>
+              <th data-i18n="worlds.world">World</th>
+              <th data-i18n="worlds.state">State</th>
+              <th data-i18n="worlds.players">Inside</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="worldRows"></tbody>
+        </table>
+        <p class="muted small" id="worldsEmpty" data-i18n="worlds.none">No worlds seen yet. Start the server and let someone connect.</p>
+      </div>
+
+      <div class="card">
+        <h2 data-i18n="worlds.bots">Resident bots</h2>
+        <p class="muted small" id="botsHint"></p>
+        <table class="table">
+          <thead>
+            <tr>
+              <th data-i18n="worlds.botName">Name</th>
+              <th data-i18n="worlds.world">World</th>
+              <th data-i18n="worlds.state">State</th>
+              <th data-i18n="worlds.uptime">Uptime</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="botRows"></tbody>
+        </table>
+        <p class="muted small" id="botsEmpty" data-i18n="worlds.noBots">No bots running.</p>
       </div>
     </section>
 

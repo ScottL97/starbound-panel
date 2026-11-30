@@ -62,6 +62,24 @@ type Config struct {
 	// LogBuffer is the number of console lines kept in memory.
 	LogBuffer int
 
+	// BotPython is the interpreter used to run the headless AFK bot.
+	BotPython string
+	// BotScript is the bot entry point shipped in the image.
+	BotScript string
+	// BotDir is the working directory of bot processes.
+	BotDir string
+	// BotStateDir keeps per-bot identity files.
+	BotStateDir string
+	// BotAccount / BotPassword are the in-game account a bot logs in with. The
+	// account must be an admin in serverUsers, otherwise the server refuses the
+	// warp into another player's ship world.
+	BotAccount  string
+	BotPassword string
+	// BotSpecies is the ship species used when a bot creates its own ship.
+	BotSpecies string
+	// BotSpawnX is the x coordinate used for the warp landing spot.
+	BotSpawnX float64
+
 	// GitHubToken is optional and only lifts the GitHub API rate limit when
 	// listing OpenStarbound releases.
 	GitHubToken string
@@ -98,7 +116,28 @@ func FromEnv(version string) Config {
 		GitHubToken:     os.Getenv("SB_GITHUB_TOKEN"),
 		LogBuffer:       envInt("SB_LOG_BUFFER", 2000),
 		Version:         version,
+
+		BotPython:   env("SB_BOT_PYTHON", "python3"),
+		BotScript:   env("SB_BOT_SCRIPT", "/opt/afkbot/sbbot.py"),
+		BotDir:      env("SB_BOT_DIR", dataDir),
+		BotStateDir: env("SB_BOT_STATE_DIR", filepath.Join(dataDir, "state", "bots")),
+		BotAccount:  os.Getenv("SB_BOT_ACCOUNT"),
+		BotPassword: os.Getenv("SB_BOT_PASSWORD"),
+		BotSpecies:  env("SB_BOT_SPECIES", "human"),
+		BotSpawnX:   envFloat("SB_BOT_SPAWN_X", 500),
 	}
+}
+
+func envFloat(key string, def float64) float64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil {
+		return def
+	}
+	return f
 }
 
 func env(key, def string) string {
