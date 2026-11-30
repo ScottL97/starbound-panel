@@ -437,6 +437,13 @@
         sub.textContent = detail;
         name.appendChild(sub);
       }
+      const objs = (g.system.objects || []).map((o) => o.display || o.name).filter(Boolean);
+      if (objs.length) {
+        const sub = document.createElement('div');
+        sub.className = 'muted small';
+        sub.textContent = t('worlds.objects') + ': ' + objs.join(' · ');
+        name.appendChild(sub);
+      }
     }
 
     const st = document.createElement('td');

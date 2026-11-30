@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ScottL97/starbound-panel/internal/celestial"
 )
 
 // World is one world the dedicated server knows about.
@@ -47,6 +49,9 @@ type World struct {
 	Size int64 `json:"size,omitempty"`
 	// Updated is when the save file last changed, i.e. the last activity.
 	Updated *time.Time `json:"updated,omitempty"`
+	// Objects are the placed celestial objects of a system (space stations,
+	// anomalies, ships) read from its save file.
+	Objects []celestial.SystemObject `json:"objects,omitempty"`
 	// Planet and Satellite are the celestial indices, when applicable.
 	Planet    int  `json:"planet,omitempty"`
 	Satellite int  `json:"satellite,omitempty"`
@@ -587,6 +592,9 @@ func ScanWorldFiles(storageDir string) []World {
 				HasSave: true,
 			}
 			setFileInfo(&w, entry, fi)
+			if objs, err := celestial.ReadSystemObjects(filepath.Join(dir, name)); err == nil {
+				w.Objects = objs
+			}
 			out = append(out, w)
 		}
 	}
