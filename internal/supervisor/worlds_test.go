@@ -117,6 +117,79 @@ func TestShipHomesFromLoginSequence(t *testing.T) {
 	}
 }
 
+// A bot that keeps retrying a ship whose owner is offline must not lose the
+// mapping from its own ship to its own system.
+func TestShipHomesSurviveRefusedWarp(t *testing.T) {
+	botUUID := "14ead5b52cc803d2148aa751af306038"
+	other := "4919cae0796724cbc00913a588b06266"
+	sys := "-361667470:-492592503:-180778032"
+
+	tr := newWorldTracker(nil)
+	for _, line := range []string{
+		"[Info] UniverseServer: Loading system world (-361667470, -492592503, -180778032) from disk storage",
+		"[Info] UniverseServer: Reviving player at ClientShipWorld:" + botUUID,
+		"[Info] UniverseServer: Warping player 1 to ClientShipWorld:" + botUUID,
+		"[Info] UniverseServer: Warping player 1 to ClientShipWorld:" + other + "=500",
+		"[Info] UniverseServer: Warping player 1 failed, invalid world 'ClientShipWorld:" + other + "' or world failed to load",
+	} {
+		tr.Feed(line)
+	}
+
+	homes := tr.ShipHomes()
+	if home, ok := homes[botUUID]; !ok || home.System != sys {
+		t.Fatalf("bot ship lost its system after a refused warp: %+v", homes)
+	}
+	if _, ok := homes[other]; ok {
+		t.Fatalf("refused warp must not claim a ship home: %+v", homes)
+	}
+}
+
+func TestMarkBotHomesEndToEnd(t *testing.T) {
+	botUUID := "14ead5b52cc803d2148aa751af306038"
+	assigned := "ClientShipWorld:4919cae0796724cbc00913a588b06266"
+
+	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "bots")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, BotID(assigned)+".uuid"), []byte(botUUID), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewBotManager(BotConfig{StateDir: stateDir}, nil, nil)
+	m.mu.Lock()
+	m.bots[BotID(assigned)] = &botInstance{id: BotID(assigned), world: assigned, name: "AFKBot"}
+	m.mu.Unlock()
+
+	tr := newWorldTracker(nil)
+	for _, line := range []string{
+		"[Info] UniverseServer: Loading system world (-361667470, -492592503, -180778032) from disk storage",
+		"[Info] UniverseServer: Reviving player at ClientShipWorld:" + botUUID,
+		"[Info] UniverseServer: Client 'AFKBot' <1> (127.0.0.1) connected",
+		"[Info] UniverseServer: Warping player 1 to ClientShipWorld:" + botUUID,
+	} {
+		tr.Feed(line)
+	}
+
+	uuids := m.ClientUUIDs()
+	if len(uuids) != 1 {
+		t.Fatalf("client uuids not read: %+v", uuids)
+	}
+	homes := tr.ShipHomes()
+	if home, ok := homes[botUUID]; !ok || home.System != "-361667470:-492592503:-180778032" {
+		t.Fatalf("ship home wrong: %+v", homes)
+	}
+
+	worlds := tr.Snapshot()
+	MarkBotHomes(worlds, uuids, homes)
+	for _, w := range worlds {
+		if w.Kind == "system" && !w.Home {
+			t.Fatalf("bot system world not marked home: %+v", w)
+		}
+	}
+}
+
 func TestMarkBotHomes(t *testing.T) {
 	botUUID := "14ead5b52cc803d2148aa751af306038"
 	coord := "-705534385:-110626048:-98246576:7:3"

@@ -114,17 +114,22 @@ func (t *worldTracker) ShipHomes() map[string]ShipHome {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := map[string]ShipHome{}
+	// The revive line names the ship and follows the system load, so it is the
+	// reliable pairing. The last warp target is not: a refused warp into
+	// another player's ship would otherwise steal the mapping.
+	for uuid, sys := range t.shipSystem {
+		if sys != "" {
+			out[uuid] = ShipHome{System: sys}
+		}
+	}
 	for conn, uuid := range t.connShip {
+		coord, ok := t.connShipCoord[conn]
+		if !ok || coord == "" {
+			continue
+		}
 		home := out[uuid]
-		if coord, ok := t.connShipCoord[conn]; ok && coord != "" {
-			home.Coord = coord
-		}
-		if sys, ok := t.shipSystem[uuid]; ok && sys != "" {
-			home.System = sys
-		}
-		if home.Coord != "" || home.System != "" {
-			out[uuid] = home
-		}
+		home.Coord = coord
+		out[uuid] = home
 	}
 	return out
 }
@@ -185,7 +190,13 @@ func (t *worldTracker) feedLocked(text string) bool {
 	case reWarpFailed.MatchString(text):
 		// A refused warp (typically a ship whose owner is offline) must not
 		// leave the player listed inside that world: put it back where it was.
-		changed = t.revertMembershipLocked(reWarpFailed.FindStringSubmatch(text)[1])
+		conn := reWarpFailed.FindStringSubmatch(text)[1]
+		changed = t.revertMembershipLocked(conn)
+		if prev, ok := t.connWorld[conn]; ok {
+			if owner := ownerOfWorldID(prev); owner != "" {
+				t.connShip[conn] = owner
+			}
+		}
 
 	case reRevivingShip.MatchString(text):
 		uuid := strings.ToLower(reRevivingShip.FindStringSubmatch(text)[1])
