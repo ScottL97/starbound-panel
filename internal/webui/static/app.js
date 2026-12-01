@@ -485,8 +485,6 @@
       const detail = worldDetail(g.system);
       if (detail) head.appendChild(el('span', 'muted small', detail));
     }
-    head.appendChild(el('span', 'spacer'));
-    head.appendChild(el('span', 'muted small', t('worlds.notResident')));
     card.appendChild(head);
 
     const body = el('div', 'wcard-body');
