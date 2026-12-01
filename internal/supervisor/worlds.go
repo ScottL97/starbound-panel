@@ -49,6 +49,9 @@ type World struct {
 	Size int64 `json:"size,omitempty"`
 	// Updated is when the save file last changed, i.e. the last activity.
 	Updated *time.Time `json:"updated,omitempty"`
+	// Visits counts how many times a client was warped into this world since the
+	// panel started counting. It is what "most used" sorting is based on.
+	Visits int `json:"visits,omitempty"`
 	// Objects are the placed celestial objects of a system (space stations,
 	// anomalies, ships) read from its save file.
 	Objects []celestial.SystemObject `json:"objects,omitempty"`
@@ -89,6 +92,8 @@ type worldTracker struct {
 	lastSystem string
 	// shipSystem maps a ship owner uuid to its system location.
 	shipSystem map[string]string
+	// visits counts warps per world id, used for "most used" ordering.
+	visits map[string]int
 	// connName maps a connection id to the client name.
 	connName map[string]string
 	onChange func([]World)
@@ -102,9 +107,35 @@ func newWorldTracker(onChange func([]World)) *worldTracker {
 		connShip:      map[string]string{},
 		connShipCoord: map[string]string{},
 		shipSystem:    map[string]string{},
+		visits:        map[string]int{},
 		connName:      map[string]string{},
 		onChange:      onChange,
 	}
+}
+
+// Usage returns a copy of the per-world visit counts.
+func (t *worldTracker) Usage() map[string]int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make(map[string]int, len(t.visits))
+	for k, v := range t.visits {
+		out[k] = v
+	}
+	return out
+}
+
+// SeedUsage merges previously persisted visit counts, keeping the larger value.
+func (t *worldTracker) SeedUsage(m map[string]int) {
+	if len(m) == 0 {
+		return
+	}
+	t.mu.Lock()
+	for k, v := range m {
+		if v > t.visits[k] {
+			t.visits[k] = v
+		}
+	}
+	t.mu.Unlock()
 }
 
 // Snapshot returns the worlds in first-seen order.
@@ -206,6 +237,10 @@ func (t *worldTracker) feedLocked(text string) bool {
 		// A refused warp (typically a ship whose owner is offline) must not
 		// leave the player listed inside that world: put it back where it was.
 		conn := reWarpFailed.FindStringSubmatch(text)[1]
+		// A refused warp is not a visit: the line above already counted it.
+		if id := t.connWorld[conn]; id != "" && t.visits[id] > 0 {
+			t.visits[id]--
+		}
 		changed = t.revertMembershipLocked(conn)
 		if prev, ok := t.connWorld[conn]; ok {
 			if owner := ownerOfWorldID(prev); owner != "" {
@@ -371,6 +406,7 @@ func (t *worldTracker) assignLocked(connId, rawID string) bool {
 	if owner := ownerOfWorldID(id); owner != "" {
 		t.connShip[connId] = owner
 	}
+	t.visits[id]++
 	// Make sure the world is listed even if its load line predates the panel
 	// (or was never logged), without claiming it is loaded.
 	if _, ok := t.worlds[id]; !ok {
@@ -437,6 +473,7 @@ func (t *worldTracker) snapshotLocked() []World {
 			continue
 		}
 		cp := *w
+		cp.Visits = t.visits[id]
 		names := members[id]
 		sort.Strings(names)
 		if names == nil {

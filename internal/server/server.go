@@ -155,9 +155,12 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 		}
 	}()
 
+	s.loadWorldUsage()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
 	go s.runScheduler(ctx)
+	go s.runWorldUsageSaver(ctx)
 
 	if !s.steam.Available() {
 		s.bus.Printf("panel", "warning: steamcmd not found at %s", cfg.SteamCmd)
@@ -512,6 +515,55 @@ func addOrbits(worlds []supervisor.World) {
 			if n, err := strconv.Atoi(parts[4]); err == nil {
 				worlds[i].Satellite = n
 			}
+		}
+	}
+}
+
+// worldUsagePath keeps per-world visit counts across panel restarts.
+func (s *Server) worldUsagePath() string {
+	return filepath.Join(s.cfg.StateDir, "world-usage.json")
+}
+
+func (s *Server) loadWorldUsage() {
+	b, err := os.ReadFile(s.worldUsagePath())
+	if err != nil {
+		return
+	}
+	var m map[string]int
+	if err := json.Unmarshal(b, &m); err != nil {
+		s.log.Warn("load world usage", "err", err)
+		return
+	}
+	s.sup.SeedWorldUsage(m)
+}
+
+func (s *Server) saveWorldUsage() {
+	m := s.sup.WorldUsage()
+	b, err := json.Marshal(m)
+	if err != nil {
+		return
+	}
+	path := s.worldUsagePath()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		s.log.Warn("write world usage", "err", err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		s.log.Warn("replace world usage", "err", err)
+	}
+}
+
+func (s *Server) runWorldUsageSaver(ctx context.Context) {
+	t := time.NewTicker(60 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.saveWorldUsage()
+			return
+		case <-t.C:
+			s.saveWorldUsage()
 		}
 	}
 }

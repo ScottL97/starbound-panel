@@ -179,6 +179,16 @@ func (s *Supervisor) Worlds() []World {
 	return s.w.Snapshot()
 }
 
+// WorldUsage returns the per-world visit counts.
+func (s *Supervisor) WorldUsage() map[string]int {
+	return s.w.Usage()
+}
+
+// SeedWorldUsage merges persisted visit counts into the tracker.
+func (s *Supervisor) SeedWorldUsage(m map[string]int) {
+	s.w.SeedUsage(m)
+}
+
 // ShipHomes maps ship owner uuid to where that ship sits, used to recognise
 // the worlds a bot brings with it.
 func (s *Supervisor) ShipHomes() map[string]ShipHome {

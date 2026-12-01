@@ -332,9 +332,42 @@
       else g.worlds.push(w);
     });
     const out = Array.from(groups.values());
-    out.sort((a, b) => a.key.localeCompare(b.key));
     out.forEach((g) => g.worlds.sort((a, b) => a.id.localeCompare(b.id)));
     if (loose.length) out.push({ key: '__loose', system: null, worlds: loose, loose: true });
+
+    // Busy worlds first: humans, then bots, then the most used and most
+    // recently active. A group inherits the best of its members.
+    const botNames = new Set((state.bots || []).map((b) => b.name));
+    const assigned = new Set((state.bots || []).map((b) => b.world));
+    out.forEach((g) => {
+      const all = g.system ? [g.system].concat(g.worlds) : g.worlds;
+      let humans = 0;
+      let bots = 0;
+      let visits = 0;
+      let updated = 0;
+      all.forEach((w) => {
+        (w.players || []).forEach((p) => {
+          if (botNames.has(p)) bots += 1;
+          else humans += 1;
+        });
+        if (assigned.has(w.id)) bots += 1;
+        visits += w.visits || 0;
+        if (w.updated) updated = Math.max(updated, Date.parse(w.updated) || 0);
+      });
+      g.humans = humans;
+      g.bots = bots;
+      g.visits = visits;
+      g.updated = updated;
+    });
+    out.sort((a, b) => {
+      if (a.humans !== b.humans) return b.humans - a.humans;
+      const ab = a.bots > 0 ? 1 : 0;
+      const bb = b.bots > 0 ? 1 : 0;
+      if (ab !== bb) return bb - ab;
+      if (a.visits !== b.visits) return b.visits - a.visits;
+      if (a.updated !== b.updated) return b.updated - a.updated;
+      return a.key.localeCompare(b.key);
+    });
     return out;
   }
 
@@ -346,6 +379,7 @@
       bits.push(t('worlds.orbit', { v: w.planet }));
       if (w.satellite) bits.push(t('worlds.satellite', { v: w.satellite }));
     }
+    if (w.visits) bits.push(t('worlds.visits', { v: w.visits }));
     if (w.size) bits.push(fmtSize(w.size));
     if (w.updated) bits.push(timeAgo(w.updated));
     if (!w.hasSave && w.kind === 'celestial') bits.push(t('worlds.notGenerated'));
