@@ -300,6 +300,7 @@
 
   function worldLabel(w) {
     if (w.kind === 'ship') return t('worlds.shipOf', { v: w.owner || '?' });
+    if (w.displayName) return w.displayName;
     return w.coord || w.id;
   }
 
@@ -469,6 +470,18 @@
         const sub = document.createElement('div');
         sub.className = 'muted small';
         sub.textContent = detail;
+        name.appendChild(sub);
+      }
+      const planets = g.system.planets || [];
+      if (planets.length) {
+        const shown = planets.slice(0, 6).map((p) => {
+          const meta = [p.biome, p.size].filter(Boolean).join('/');
+          return p.name + (meta ? ' (' + meta + ')' : '');
+        });
+        if (planets.length > 6) shown.push(t('worlds.more', { v: planets.length - 6 }));
+        const sub = document.createElement('div');
+        sub.className = 'muted small';
+        sub.textContent = t('worlds.planets') + ': ' + shown.join(' · ');
         name.appendChild(sub);
       }
       const objs = (g.system.objects || []).map((o) => o.display || o.name).filter(Boolean);

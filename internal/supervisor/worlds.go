@@ -52,6 +52,12 @@ type World struct {
 	// Visits counts how many times a client was warped into this world since the
 	// panel started counting. It is what "most used" sorting is based on.
 	Visits int `json:"visits,omitempty"`
+	// DisplayName is the human name of this world when known (a planet's name
+	// from a celestial query). Empty means the coordinate is all we have.
+	DisplayName string `json:"displayName,omitempty"`
+	// Planets are the visitable bodies of a system, filled in by the panel from
+	// a celestial query (the save file does not contain planet names).
+	Planets []celestial.Body `json:"planets,omitempty"`
 	// Objects are the placed celestial objects of a system (space stations,
 	// anomalies, ships) read from its save file.
 	Objects []celestial.SystemObject `json:"objects,omitempty"`

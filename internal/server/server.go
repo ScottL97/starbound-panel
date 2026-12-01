@@ -21,6 +21,7 @@ import (
 
 	"github.com/ScottL97/starbound-panel/internal/auth"
 	"github.com/ScottL97/starbound-panel/internal/backup"
+	"github.com/ScottL97/starbound-panel/internal/celestial"
 	"github.com/ScottL97/starbound-panel/internal/config"
 	"github.com/ScottL97/starbound-panel/internal/engine"
 	"github.com/ScottL97/starbound-panel/internal/event"
@@ -46,6 +47,7 @@ type Server struct {
 
 	sup      *supervisor.Supervisor
 	bots     *supervisor.BotManager
+	planets  *planetCache
 	steam    *steamcmd.Runner
 	mods     *mods.Manager
 	backups  *backup.Manager
@@ -102,6 +104,8 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 		OnPlayers: func(players []supervisor.Player) { s.hub.Publish("players", players) },
 		OnWorlds:  func(worlds []supervisor.World) { s.hub.Publish("worlds", worlds) },
 	}, logger)
+
+	s.planets = newPlanetCache(10 * time.Minute)
 
 	s.bots = supervisor.NewBotManager(supervisor.BotConfig{
 		Python:      cfg.BotPython,
@@ -488,6 +492,7 @@ func (s *Server) handleWorlds(w http.ResponseWriter, r *http.Request) {
 		live = append(live, disk)
 	}
 	addOrbits(live)
+	s.attachPlanets(live)
 	s.markBotHomes(live)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"worlds":        live,
@@ -566,6 +571,71 @@ func (s *Server) runWorldUsageSaver(ctx context.Context) {
 			s.saveWorldUsage()
 		}
 	}
+}
+
+// attachPlanets fills each system with its planet/moon list, from cache when
+// fresh and otherwise by kicking off a background celestial query.
+func (s *Server) attachPlanets(worlds []supervisor.World) {
+	if !s.sup.Status().Running {
+		return
+	}
+	for i := range worlds {
+		if worlds[i].Kind != "system" {
+			continue
+		}
+		key, ok := systemKey(worlds[i].Coord)
+		if !ok {
+			continue
+		}
+		if bodies, fresh := s.planets.get(key); fresh {
+			worlds[i].Planets = bodies
+			continue
+		}
+		if s.planets.begin(key) {
+			go s.fetchPlanets(key)
+		}
+	}
+	// Name the individual planet rows from the same data.
+	for i := range worlds {
+		if worlds[i].Kind != "celestial" || !worlds[i].HasOrbit {
+			continue
+		}
+		key, ok := systemKey(worlds[i].Coord)
+		if !ok {
+			continue
+		}
+		bodies, fresh := s.planets.get(key)
+		if !fresh {
+			continue
+		}
+		for _, b := range bodies {
+			if b.Planet == worlds[i].Planet && b.MoonIndex == worlds[i].Satellite {
+				worlds[i].DisplayName = b.Name
+				break
+			}
+		}
+	}
+}
+
+// fetchPlanets queries the running server for one system in the background.
+func (s *Server) fetchPlanets(key [3]int32) {
+	s.planets.sem <- struct{}{}
+	defer func() { <-s.planets.sem }()
+
+	client := celestial.Client{
+		Host:    "127.0.0.1",
+		Port:    s.cfg.GamePort,
+		Name:    "PanelQuery",
+		Timeout: 20 * time.Second,
+	}
+	result, err := client.FetchSystems([][3]int32{key})
+	if err != nil {
+		s.log.Debug("celestial query failed", "system", key, "err", err)
+		s.planets.finish(key, nil, false)
+		return
+	}
+	bodies, ok := result[key]
+	s.planets.finish(key, bodies, ok)
 }
 
 func (s *Server) markBotHomes(worlds []supervisor.World) {
