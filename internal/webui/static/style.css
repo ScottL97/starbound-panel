@@ -276,3 +276,64 @@ button.wide { width: 100%; margin-top: 16px; }
 .table td.nested-name {
   padding-left: 1.6rem;
 }
+
+/* World cards: one card per system (with its planets) or per ship. */
+.world-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.wcard {
+  background: var(--panel);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.wcard-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  flex-wrap: wrap;
+}
+.wcard-kind {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #7f8ea3;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+.wcard-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.wcard-body {
+  display: flex;
+  flex-direction: column;
+}
+.brow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+  flex-wrap: wrap;
+}
+.brow:first-child {
+  border-top: none;
+}
+.brow .bname {
+  min-width: 160px;
+}
+.wcard-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}

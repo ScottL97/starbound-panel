@@ -55,6 +55,11 @@ type World struct {
 	// DisplayName is the human name of this world when known (a planet's name
 	// from a celestial query). Empty means the coordinate is all we have.
 	DisplayName string `json:"displayName,omitempty"`
+	// BodyType / BodySize / BodyBiome describe a planet or moon, filled in by
+	// the panel from a celestial query.
+	BodyType  string `json:"bodyType,omitempty"`
+	BodySize  string `json:"bodySize,omitempty"`
+	BodyBiome string `json:"bodyBiome,omitempty"`
 	// Planets are the visitable bodies of a system, filled in by the panel from
 	// a celestial query (the save file does not contain planet names).
 	Planets []celestial.Body `json:"planets,omitempty"`

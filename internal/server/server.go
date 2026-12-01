@@ -48,6 +48,7 @@ type Server struct {
 	sup      *supervisor.Supervisor
 	bots     *supervisor.BotManager
 	planets  *planetCache
+	celQuery *celestial.Session
 	steam    *steamcmd.Runner
 	mods     *mods.Manager
 	backups  *backup.Manager
@@ -102,10 +103,11 @@ func New(cfg config.Config, logger *slog.Logger) (*Server, error) {
 	}, s.bus, supervisor.Hooks{
 		OnStatus:  func(supervisor.Status) { s.hub.Publish("status", s.statusPayload()) },
 		OnPlayers: func(players []supervisor.Player) { s.hub.Publish("players", players) },
-		OnWorlds:  func(worlds []supervisor.World) { s.hub.Publish("worlds", worlds) },
+		OnWorlds:  func(worlds []supervisor.World) { s.hub.Publish("worlds", s.enrichWorlds(worlds)) },
 	}, logger)
 
 	s.planets = newPlanetCache(10 * time.Minute)
+	s.celQuery = celestial.NewSession("127.0.0.1", cfg.GamePort, "PanelQuery")
 
 	s.bots = supervisor.NewBotManager(supervisor.BotConfig{
 		Python:      cfg.BotPython,
@@ -253,6 +255,9 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) Shutdown(ctx context.Context) {
 	if s.cancel != nil {
 		s.cancel()
+	}
+	if s.celQuery != nil {
+		s.celQuery.Close()
 	}
 	// Bots first: they are game clients, so stopping them before the server
 	// keeps the server's own shutdown clean.
@@ -491,8 +496,7 @@ func (s *Server) handleWorlds(w http.ResponseWriter, r *http.Request) {
 		}
 		live = append(live, disk)
 	}
-	addOrbits(live)
-	s.attachPlanets(live)
+	s.enrichWorlds(live)
 	s.markBotHomes(live)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"worlds":        live,
@@ -573,6 +577,16 @@ func (s *Server) runWorldUsageSaver(ctx context.Context) {
 	}
 }
 
+// enrichWorlds adds everything the panel knows on top of the raw console view:
+// orbit indices, planet/moon names and bot-home flags. Used for both the JSON
+// API and the live stream so they never disagree.
+func (s *Server) enrichWorlds(worlds []supervisor.World) []supervisor.World {
+	addOrbits(worlds)
+	s.attachPlanets(worlds)
+	s.markBotHomes(worlds)
+	return worlds
+}
+
 // attachPlanets fills each system with its planet/moon list, from cache when
 // fresh and otherwise by kicking off a background celestial query.
 func (s *Server) attachPlanets(worlds []supervisor.World) {
@@ -611,6 +625,9 @@ func (s *Server) attachPlanets(worlds []supervisor.World) {
 		for _, b := range bodies {
 			if b.Planet == worlds[i].Planet && b.MoonIndex == worlds[i].Satellite {
 				worlds[i].DisplayName = b.Name
+				worlds[i].BodyType = b.Type
+				worlds[i].BodySize = b.Size
+				worlds[i].BodyBiome = b.Biome
 				break
 			}
 		}
@@ -622,20 +639,23 @@ func (s *Server) fetchPlanets(key [3]int32) {
 	s.planets.sem <- struct{}{}
 	defer func() { <-s.planets.sem }()
 
-	client := celestial.Client{
-		Host:    "127.0.0.1",
-		Port:    s.cfg.GamePort,
-		Name:    "PanelQuery",
-		Timeout: 20 * time.Second,
+	bodies, err := s.celQuery.Query(key, 20*time.Second)
+	if err != nil || len(bodies) == 0 {
+		// Fall back to a one-shot connection if the long-lived session is not
+		// usable; planet names are a nicety and must not block the page.
+		oneShot := celestial.Client{Host: "127.0.0.1", Port: s.cfg.GamePort, Name: "PanelQuery", Timeout: 20 * time.Second}
+		if res, ferr := oneShot.FetchSystems([][3]int32{key}); ferr == nil {
+			if b, ok := res[key]; ok {
+				bodies, err = b, nil
+			}
+		}
 	}
-	result, err := client.FetchSystems([][3]int32{key})
 	if err != nil {
 		s.log.Debug("celestial query failed", "system", key, "err", err)
 		s.planets.finish(key, nil, false)
 		return
 	}
-	bodies, ok := result[key]
-	s.planets.finish(key, bodies, ok)
+	s.planets.finish(key, bodies, len(bodies) > 0)
 }
 
 func (s *Server) markBotHomes(worlds []supervisor.World) {

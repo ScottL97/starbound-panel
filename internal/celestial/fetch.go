@@ -44,6 +44,7 @@ const (
 	packetCelestialRequest   = 19
 	packetWorldStart         = 21
 	packetWorldStartAck      = 48
+	packetStepUpdate         = 61
 
 	protocolVersion = 747
 )
