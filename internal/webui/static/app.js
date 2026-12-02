@@ -371,6 +371,7 @@
     const groups = new Map();
     const loose = [];
     worlds.forEach((w) => {
+      if (w.kind === 'system') return; // attached to its group below, never its own card
       if (w.kind !== 'celestial') {
         loose.push(w);
         return;
@@ -380,9 +381,12 @@
       if (!groups.has(key)) groups.set(key, { key: key, system: null, worlds: [] });
       groups.get(key).worlds.push(w);
     });
-    // Attach the system record itself when the panel knows it.
+    // Attach the system record itself to its group (creating the group if the
+    // system has no loaded planets yet), so a system always renders once.
     worlds.forEach((w) => {
-      if (w.kind === 'system' && groups.has(w.coord)) groups.get(w.coord).system = w;
+      if (w.kind !== 'system') return;
+      if (!groups.has(w.coord)) groups.set(w.coord, { key: w.coord, system: null, worlds: [] });
+      groups.get(w.coord).system = w;
     });
     const out = Array.from(groups.values());
     out.forEach((g) => g.worlds.sort((a, b) => (a.planet - b.planet) || ((a.satellite || 0) - (b.satellite || 0))));
