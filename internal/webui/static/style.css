@@ -337,3 +337,33 @@ button.wide { width: 100%; margin-top: 16px; }
   display: flex;
   gap: 6px;
 }
+
+/* Distinguish at a glance: systems are blue, ships amber, instances grey. */
+.wcard-system {
+  border-left: 3px solid #4c8dff;
+}
+.wcard-system .wcard-head {
+  background: rgba(76, 141, 255, 0.08);
+}
+.wcard-kind-system {
+  color: #8fb6ff !important;
+  border-color: rgba(76, 141, 255, 0.45) !important;
+}
+.wcard-ship {
+  border-left: 3px solid #d99a2b;
+}
+.wcard-ship .wcard-head {
+  background: rgba(217, 154, 43, 0.08);
+}
+.wcard-kind-ship {
+  color: #f0c070 !important;
+  border-color: rgba(217, 154, 43, 0.45) !important;
+}
+.wcard-kind-instance,
+.wcard-kind-other {
+  color: #9aa7b8 !important;
+}
+.wcard-coord {
+  opacity: 0.55;
+  font-size: 11px;
+}

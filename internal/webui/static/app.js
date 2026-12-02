@@ -471,14 +471,35 @@
     return row;
   }
 
+  // systemTitle derives the system's name from its planets ("Aten Tesla IV - c"
+  // -> "Aten Tesla") using the longest common prefix, falling back to the
+  // coordinate when no names are known yet.
+  function systemTitle(g) {
+    const names = (g.worlds || []).map((w) => w.displayName).filter(Boolean);
+    if (!names.length) return { text: g.key, mono: true };
+    let prefix = names[0];
+    names.forEach((n) => {
+      let i = 0;
+      while (i < prefix.length && i < n.length && prefix[i] === n[i]) i += 1;
+      prefix = prefix.slice(0, i);
+      const sp = prefix.lastIndexOf(' ');
+      if (sp > 0) prefix = prefix.slice(0, sp);
+    });
+    const title = prefix.replace(/[ -]+$/, '').replace(/[\s-]+[IVXLCDM]+$/, '').trim();
+    if (title.length < 2) return { text: g.key, mono: true };
+    return { text: title, mono: false };
+  }
+
   // systemCard renders one system and all its planets in a single card.
   function systemCard(g, running) {
-    const card = el('div', 'wcard');
+    const card = el('div', 'wcard wcard-system');
     const head = el('div', 'wcard-head');
-    head.appendChild(el('span', 'wcard-kind', t('worlds.kind.system')));
-    const title = el('span', 'wcard-title mono', g.key);
+    head.appendChild(el('span', 'wcard-kind wcard-kind-system', '◍ ' + t('worlds.kind.system')));
+    const name = systemTitle(g);
+    const title = el('span', 'wcard-title' + (name.mono ? ' mono' : ''), name.text);
     title.title = 'SystemWorld:' + g.key;
     head.appendChild(title);
+    head.appendChild(el('span', 'muted small mono wcard-coord', g.key));
     if (g.system) head.appendChild(statePill(g.system.loaded));
     head.appendChild(el('span', 'muted small', t('worlds.bodyCount', { v: g.worlds.length })));
     if (g.system) {
@@ -502,7 +523,8 @@
     const card = el('div', 'wcard wcard-ship');
 
     const head = el('div', 'wcard-head');
-    head.appendChild(el('span', 'wcard-kind', worldKindLabel(w)));
+    const kindIcon = w.kind === 'ship' ? '➤ ' : '▣ ';
+    head.appendChild(el('span', 'wcard-kind wcard-kind-' + (w.kind || 'other'), kindIcon + worldKindLabel(w)));
     const title = el('span', 'wcard-title', worldLabel(w));
     title.title = w.id;
     head.appendChild(title);
