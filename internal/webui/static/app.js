@@ -482,9 +482,8 @@
       let i = 0;
       while (i < prefix.length && i < n.length && prefix[i] === n[i]) i += 1;
       prefix = prefix.slice(0, i);
-      const sp = prefix.lastIndexOf(' ');
-      if (sp > 0) prefix = prefix.slice(0, sp);
     });
+    // Drop the trailing planet numeral ("Aten Tesla IV - b" -> "Aten Tesla").
     const title = prefix.replace(/[ -]+$/, '').replace(/[\s-]+[IVXLCDM]+$/, '').trim();
     if (title.length < 2) return { text: g.key, mono: true };
     return { text: title, mono: false };
