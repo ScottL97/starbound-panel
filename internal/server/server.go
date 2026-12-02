@@ -601,7 +601,7 @@ func (s *Server) attachPlanets(worlds []supervisor.World) {
 			continue
 		}
 		if s.planets.begin(key) {
-			go s.fetchPlanets(key)
+			go s.fetchPlanetsDelayed(key)
 		}
 	}
 	// Name the individual planet rows from the same data.
@@ -629,12 +629,23 @@ func (s *Server) attachPlanets(worlds []supervisor.World) {
 	}
 }
 
+// planetQueryDelay lets a player finish loading a newly discovered system before
+// the panel logs in to query it; querying during the load competes for the same
+// world generation work and makes arrival noticeably slower.
+const planetQueryDelay = 35 * time.Second
+
+// fetchPlanetsDelayed waits out the delay, then queries the system.
+func (s *Server) fetchPlanetsDelayed(key [3]int32) {
+	time.Sleep(planetQueryDelay)
+	s.fetchPlanets(key)
+}
+
 // fetchPlanets queries the running server for one system in the background.
 func (s *Server) fetchPlanets(key [3]int32) {
 	s.planets.sem <- struct{}{}
 	defer func() { <-s.planets.sem }()
 
-	client := celestial.Client{Host: "127.0.0.1", Port: s.cfg.GamePort, Name: "PanelQuery", Timeout: 20 * time.Second}
+	client := celestial.Client{Host: "127.0.0.1", Port: s.cfg.GamePort, Name: "PanelQuery", Timeout: 8 * time.Second}
 	res, err := client.FetchSystems([][3]int32{key})
 	if err != nil {
 		s.log.Debug("celestial query failed", "system", key, "err", err)
